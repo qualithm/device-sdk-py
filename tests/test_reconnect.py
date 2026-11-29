@@ -7,9 +7,12 @@ from qualithm_device import (
     RECONNECT_FLOOR_MS,
     CredentialError,
     GatewayError,
+    GatewayRefusedError,
     GatewayUnavailableError,
+    SessionRefusedError,
     connect,
 )
+from qualithm_device._backoff import REFUSED_FLOOR_MS
 from qualithm_device._time import format_iso
 
 URL = "https://api.example.com"
@@ -62,6 +65,8 @@ class Gateway(FakeTransport):
         self.renews = renews
         self.expiry = {"qmd_0": T0 + LIFETIME_S}
         self.refusals = 0
+        #: Sessions to refuse (code 5) before accepting one, as a team at its device limit sees.
+        self.limit_refusals = 0
         #: The gateway a renewal names, if any.
         self.moved_to = ""
         #: The zone API a renewal names, if any.
@@ -100,6 +105,9 @@ class Gateway(FakeTransport):
         if self.refusals:
             self.refusals -= 1
             raise OSError("connection refused")
+        if self.limit_refusals:
+            self.limit_refusals -= 1
+            raise SessionRefusedError("the gateway refused the device (code 5)")
         if host in self.unavailable_hosts:
             self.refused_at.append(self.clock())
             raise GatewayUnavailableError("the gateway is unavailable (code 3)")
@@ -223,6 +231,27 @@ class QuickStartTest(unittest.TestCase):
         fresh.inbound = [("command/power", b'{"value":true}')]
         self.assertEqual(self.device.poll(), [])
         self.assertEqual(seen, [True])
+
+    def test_keeps_a_refusal_and_retries_it_slowly_until_accepted(self):
+        seen = []
+
+        def sleep(ms):
+            seen.append(self.device.refusal)
+            self.sleep(ms)
+
+        self.device._sleep_ms = sleep
+        self.gateway.sessions[-1].fail = True
+        self.gateway.limit_refusals = 2
+
+        self.run_loop(1)
+
+        self.assertEqual(self.readings(), 1)
+        self.assertEqual(len(self.slept), 2)
+        self.assertTrue(all(ms >= REFUSED_FLOOR_MS for ms in self.slept))
+        self.assertTrue(all(isinstance(refusal, GatewayRefusedError) for refusal in seen))
+        self.assertIn("code 5", str(seen[0]))
+        self.assertIsNone(self.device.refusal)
+        self.assertEqual(len(self.gateway.sessions), 2)
 
     def test_republishes_the_redeclared_capabilities(self):
         self.device.declare_capabilities([POWER])

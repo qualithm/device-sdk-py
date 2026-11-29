@@ -102,6 +102,10 @@ The board's LED shows where it is:
 | Fast flash, twice a second           | Needs attention: read the error on the REPL |
 | Off                                  | Not running, or unpowered                   |
 
+A board the gateway refuses (code 5) flashes for attention, waits at least a minute, then pulses
+and tries again until the gateway accepts it: check Usage in the app for the team's
+connected-device limit or a parked device.
+
 Pass `light=None` to leave the LED to your own code. To show your own state later, pass a
 `pico.StatusLight()` as `light` and call its `show()` with one of `ui.LIGHT_STEPS`.
 
@@ -331,6 +335,7 @@ Every error subclasses `QualithmDeviceError`:
 | `EnrollError`          | certificate enrollment fails                                                |
 | `RenewError`           | renewal fails; kept in `device.renew_error`, never raised by `connect`      |
 | `GatewayError`         | no broker is known, the session is refused, or a fresh one fails too        |
+| `GatewayRefusedError`  | a `GatewayError` for a refusal (code 5); a reconnect keeps it in `refusal`  |
 | `TopicError`           | a topic, command payload or reading breaks the grammar                      |
 | `PayloadTooLargeError` | a payload exceeds the ceiling the gateway advertised                        |
 | `TooManyMetricsError`  | a reading carries more than 64 metrics, the most one event holds            |

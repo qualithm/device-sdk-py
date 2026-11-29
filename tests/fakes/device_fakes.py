@@ -2,7 +2,7 @@
 
 import json
 
-from qualithm_device import GatewayUnavailableError
+from qualithm_device import GatewayUnavailableError, SessionRefusedError
 
 
 def wire(name):
@@ -67,6 +67,8 @@ class FakeTransport:
         self.host_responses = {}
         self.refuse = False
         self.unavailable_hosts = set()
+        #: Hosts that refuse the device's session (code 5).
+        self.refusing_hosts = set()
 
     def request(self, method, url, headers, body):
         self.requests.append(
@@ -87,6 +89,8 @@ class FakeTransport:
         if host in self.unavailable_hosts:
             self.opened.append({"host": host, "port": port, "refused": True})
             raise GatewayUnavailableError("the gateway is unavailable (code 3)")
+        if host in self.refusing_hosts:
+            raise SessionRefusedError("the gateway refused the device (code 5)")
         self.opened.append(
             {
                 "host": host,

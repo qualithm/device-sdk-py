@@ -203,6 +203,22 @@ class ConnectTest(Esp32Case):
 
         self.assertEqual(light.states, ["slow-pulse", "steady"])
 
+    def test_waits_with_attention_after_a_refusal_then_connects(self):
+        claim_response()
+        simple.MQTTClient.refuse = 5
+
+        def slot_frees():
+            simple.MQTTClient.refuse = None
+
+        fake_time.on_sleep = slot_frees
+        light = Light()
+
+        esp32.connect(URL, store=esp32.FlashStore(STORE_PATH), claim_code="qmc_x.y", light=light)
+
+        self.assertEqual(len(fake_time.slept), 1)
+        self.assertTrue(fake_time.slept[0] >= 60)
+        self.assertEqual(light.states, ["slow-pulse", "steady-red", "slow-pulse", "q-once"])
+
     def test_shows_attention_when_the_connect_fails(self):
         light = Light()
 

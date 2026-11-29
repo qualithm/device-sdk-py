@@ -46,6 +46,7 @@ from qualithm_device._onboard import (
     WIFI_TIMEOUT_S,
     SetupError,
     WifiError,
+    connect_until_accepted,
     forget_claim_code,
     read_setup,
     set_clock,
@@ -292,7 +293,11 @@ def connect(  # noqa: PLR0913 -- the core connect()'s options, by keyword
         keepalive_s: The MQTT keep-alive interval.
         light: The status light: a `StatusLight`, an LED pin name, or None to leave the LED alone.
             It pulses while connecting, plays Q once after a claim, then stays steady, and shows
-            attention when the connect fails.
+            attention when the connect fails or while it waits after a refusal.
+
+    A gateway refusal (code 5) is retried after `refused_delay` until the gateway accepts the
+    board, so a board that starts while its team is at its connected-device limit connects once a
+    slot frees.
 
     Returns:
         The connected device.
@@ -309,19 +314,24 @@ def connect(  # noqa: PLR0913 -- the core connect()'s options, by keyword
     store = FlashStore() if store is None else store
     if status is not None:
         status.show("slow-pulse")
+    transport = Transport() if transport is None else transport
     try:
         claiming = claim_code is not None and store.load() is None
-        device = _connect(
-            provisioning_url,
-            Transport() if transport is None else transport,
-            store,
-            capabilities=list(SYSTEM_SENSORS) + list(capabilities),
-            claim_code=claim_code,
-            name=name,
-            broker_host=broker_host,
-            broker_port=broker_port,
-            keepalive_s=keepalive_s,
-            now=unix_clock(time),
+        device = connect_until_accepted(
+            lambda: _connect(
+                provisioning_url,
+                transport,
+                store,
+                capabilities=list(SYSTEM_SENSORS) + list(capabilities),
+                claim_code=claim_code,
+                name=name,
+                broker_host=broker_host,
+                broker_port=broker_port,
+                keepalive_s=keepalive_s,
+                now=unix_clock(time),
+            ),
+            status,
+            _sleep_ms,
         )
     except (QualithmDeviceError, OSError):
         if status is not None:
@@ -399,3 +409,8 @@ def start(  # noqa: PLR0913 -- connect()'s options, by keyword
     if code is not None:
         forget_claim_code(setup_path, setup)
     return device
+
+
+def _sleep_ms(ms: int) -> None:
+    """Wait `ms` milliseconds."""
+    time.sleep(ms / 1000)
