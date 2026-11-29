@@ -61,6 +61,25 @@ class GatewayUnavailableError(OSError):
     """
 
 
+#: Why a gateway refuses a device's session with MQTT 3.1.1 code 5, and what to do about it.
+REFUSED_CAUSES = (
+    "its credential is wrong or expired, it is parked, or its team is at its plan's"
+    " connected-device limit: check Usage in the app"
+)
+
+
+class SessionRefusedError(OSError):
+    """The gateway refused the device's session (MQTT 3.1.1 code 5).
+
+    A transport raises it from `open()`; the SDK turns it into a `GatewayRefusedError`. The
+    refusal can clear on its own, as when a connected-device slot frees, so a board retries it.
+    """
+
+
+class GatewayRefusedError(GatewayError):
+    """The gateway refused the device: see `REFUSED_CAUSES` for why."""
+
+
 class TopicError(QualithmDeviceError):
     """A topic, capability key or command payload breaks the wire grammar."""
 
