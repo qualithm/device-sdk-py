@@ -8,6 +8,8 @@ seconds = 1767225600
 epoch = 1970
 #: Each sleep, in seconds.
 slept = []
+#: Called after each sleep, so a test can change the world while the board waits.
+on_sleep = None
 
 
 def ticks_ms():
@@ -27,6 +29,8 @@ def sleep(s):
     slept.append(s)
     seconds += s
     ticks = ticks_add(ticks, int(s * 1000))
+    if on_sleep is not None:
+        on_sleep()
 
 
 def time():
@@ -38,8 +42,9 @@ def gmtime(secs):
 
 
 def reset():
-    global ticks, seconds, epoch  # noqa: PLW0603 -- module state a test scripts
+    global ticks, seconds, epoch, on_sleep  # noqa: PLW0603 -- module state a test scripts
     ticks = 0
     seconds = 1767225600
     epoch = 1970
+    on_sleep = None
     slept.clear()

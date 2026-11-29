@@ -5,7 +5,12 @@ session and declares its capabilities, over transport, crypto and store adapters
 supplies.
 """
 
-from qualithm_device._backoff import RECONNECT_CAP_MS, RECONNECT_FLOOR_MS, reconnect_delay
+from qualithm_device._backoff import (
+    RECONNECT_CAP_MS,
+    RECONNECT_FLOOR_MS,
+    reconnect_delay,
+    refused_delay,
+)
 from qualithm_device._credential import Broker, Credential, parse_api_url, parse_broker
 from qualithm_device._device import Device, connect, renew_due, resolve_api_url, resolve_broker
 from qualithm_device._errors import (
@@ -14,10 +19,12 @@ from qualithm_device._errors import (
     CredentialError,
     EnrollError,
     GatewayError,
+    GatewayRefusedError,
     GatewayUnavailableError,
     PayloadTooLargeError,
     QualithmDeviceError,
     RenewError,
+    SessionRefusedError,
     TooManyMetricsError,
     TopicError,
 )
@@ -51,10 +58,12 @@ __all__ = [
     "Device",
     "EnrollError",
     "GatewayError",
+    "GatewayRefusedError",
     "GatewayUnavailableError",
     "PayloadTooLargeError",
     "QualithmDeviceError",
     "RenewError",
+    "SessionRefusedError",
     "TooManyMetricsError",
     "TopicError",
     "check_publish_topic",
@@ -70,6 +79,7 @@ __all__ = [
     "parse_broker",
     "parse_iso",
     "reconnect_delay",
+    "refused_delay",
     "renew",
     "renew_due",
     "renew_proof",
