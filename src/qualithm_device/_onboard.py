@@ -8,7 +8,15 @@ import os
 
 import ntptime
 
-from qualithm_device._errors import QualithmDeviceError
+from qualithm_device._backoff import refused_delay
+from qualithm_device._errors import GatewayRefusedError, QualithmDeviceError
+
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from qualithm_device._device import Device
+    from qualithm_device.interfaces import Light
 
 #: Where `qualithm deploy` writes the provisioning URL, Wi-Fi details and claim code.
 DEFAULT_SETUP_PATH = "/qualithm-setup.json"
@@ -109,3 +117,39 @@ def forget_claim_code(path: str, setup: "dict[str, object]") -> None:
     with open(path + ".tmp", "w") as file:
         file.write(json.dumps(kept))
     os.rename(path + ".tmp", path)
+
+
+def connect_until_accepted(
+    connect: "Callable[[], Device]",
+    light: "Light | None",
+    sleep_ms: "Callable[[int], None]",
+) -> "Device":
+    """Connect, retrying each gateway refusal (code 5) after `refused_delay` until one is accepted.
+
+    A board that starts while its team is at its connected-device limit connects once a slot
+    frees, instead of staying offline until someone restarts it. The light shows attention while
+    it waits, then pulses again for the next attempt.
+
+    Args:
+        connect: One connect attempt.
+        light: The status light, or None.
+        sleep_ms: Waits the given milliseconds.
+
+    Returns:
+        The connected device.
+
+    Raises:
+        QualithmDeviceError: Any failure `connect` raises other than a refusal.
+        OSError: A network failure `connect` raises.
+    """
+    refusals = 0
+    while True:
+        try:
+            return connect()
+        except GatewayRefusedError:
+            refusals += 1
+            if light is not None:
+                light.show("steady-red")
+            sleep_ms(refused_delay(refusals))
+            if light is not None:
+                light.show("slow-pulse")

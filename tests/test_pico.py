@@ -17,6 +17,7 @@ from qualithm_device import (
     CapabilityError,
     CredentialError,
     GatewayUnavailableError,
+    SessionRefusedError,
     _micropython,
     connect,
     pico,
@@ -283,6 +284,17 @@ class OpenTest(PicoCase):
 
         self.assertIn("code 5", str(caught.exception))
 
+    def test_names_the_causes_of_a_refusal(self):
+        simple.MQTTClient.refuse = 5
+
+        with self.assertRaises(SessionRefusedError) as caught:
+            pico.Transport().open("gw", 8883, "d", "d", "t", None, None, 60)
+
+        message = str(caught.exception)
+        self.assertIn("code 5", message)
+        self.assertIn("connected-device limit", message)
+        self.assertIn("check Usage in the app", message)
+
     def test_raises_gateway_unavailable_when_the_gateway_may_have_moved(self):
         simple.MQTTClient.refuse = 3
 
@@ -456,6 +468,31 @@ class ConnectTest(PicoCase):
             sorted(entry["config"]["metric"] for entry in declared),
             sorted(json.loads(payload)["metrics"]),
         )
+
+    def test_retries_a_refusal_until_the_gateway_accepts_the_board(self):
+        fake_socket.response = http(200, json.dumps(wire("claim")["cases"][1]["body"]).encode())
+        simple.MQTTClient.refuse = 5
+        light = pico.StatusLight()
+        shown = []
+
+        def slot_frees():
+            shown.append(light.state)
+            if len(fake_time.slept) == 2:
+                simple.MQTTClient.refuse = None
+
+        fake_time.on_sleep = slot_frees
+
+        device = pico.connect(
+            URL, store=pico.FlashStore(STORE_PATH), claim_code="qmc_x.y", light=light
+        )
+
+        self.assertIsNotNone(device)
+        self.assertEqual(len(fake_time.slept), 2)
+        self.assertTrue(all(s >= 60 for s in fake_time.slept))
+        self.assertEqual(shown, ["steady-red", "steady-red"])
+        self.assertEqual(light.state, "q-once")
+        # Claimed once; the retries reconnect with the stored credential.
+        self.assertEqual(len(simple.MQTTClient.instances), 3)
 
     def test_declares_the_system_sensors_with_their_units(self):
         fake_socket.response = http(200, json.dumps(wire("claim")["cases"][1]["body"]).encode())
