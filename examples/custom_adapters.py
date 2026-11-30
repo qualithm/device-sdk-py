@@ -41,7 +41,7 @@ class ScriptedTransport:
             "deviceId": "11111111-1111-1111-1111-111111111111",
             "teamId": "team-1",
             "scopeId": "scope-1",
-            "secret": "qmd_example",
+            "secret": "qm_dsk_example",
             "broker": {"host": "gw.example.com", "port": 8883},
             "apiUrl": "https://api.zone-a.example.com",
         }
@@ -106,7 +106,7 @@ def main() -> None:
                 },
                 {"key": "power", "type": "onoff"},
             ],
-            claim_code="qmc_example",
+            claim_code="qm_clm_example",
         )
         device.publish_reading({"temperature": 21.4})
         device.on_command("power", lambda value: print("power ->", value))

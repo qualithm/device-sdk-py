@@ -7,11 +7,11 @@
       "teamId": "t",
       "scopeId": "s",
       "kind": "token",
-      "token": "qmd_abc",
+      "token": "qm_dsk_abc",
       "issuedAt": "2026-01-01T00:00:00.000Z",
       "expiresAt": "2026-01-31T00:00:00.000Z"
     },
-    "authorization": "Basic ZDpxbWRfYWJj",
+    "authorization": "Basic ZDpxbV9kc2tfYWJj",
     "status": 201,
     "body": {
       "success": true,
@@ -23,7 +23,7 @@
           "expiresAt": "2026-03-02T00:00:00.000Z",
           "rotatedFrom": "c1"
         },
-        "secret": "qmd_new"
+        "secret": "qm_dsk_new"
       }
     }
   },
