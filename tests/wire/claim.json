@@ -1,20 +1,20 @@
 {
   "source": "device-sdk-js src/__tests__/unit/claim.test.ts; platform src/management/post-claim.ts",
-  "request": { "code": "qmc_x.y" },
+  "request": { "code": "qm_clm_x.y" },
   "cases": [
     {
       "description": "a successful claim maps into a token credential",
       "status": 200,
       "body": {
         "success": true,
-        "data": { "deviceId": "d", "scopeId": "s", "teamId": "t", "secret": "qmd_abc" }
+        "data": { "deviceId": "d", "scopeId": "s", "teamId": "t", "secret": "qm_dsk_abc" }
       },
       "credential": {
         "deviceId": "d",
         "teamId": "t",
         "scopeId": "s",
         "kind": "token",
-        "token": "qmd_abc"
+        "token": "qm_dsk_abc"
       }
     },
     {
@@ -25,7 +25,7 @@
           "deviceId": "d",
           "scopeId": "s",
           "teamId": "t",
-          "secret": "qmd_abc",
+          "secret": "qm_dsk_abc",
           "broker": { "host": "gw.test-sg-sin-a.qualithm.com", "port": 8883 }
         }
       },
@@ -34,7 +34,7 @@
         "teamId": "t",
         "scopeId": "s",
         "kind": "token",
-        "token": "qmd_abc",
+        "token": "qm_dsk_abc",
         "broker": { "host": "gw.test-sg-sin-a.qualithm.com", "port": 8883 }
       }
     },
@@ -46,7 +46,7 @@
           "deviceId": "d",
           "scopeId": "s",
           "teamId": "t",
-          "secret": "qmd_abc",
+          "secret": "qm_dsk_abc",
           "credential": { "kind": "token", "expiresAt": "2027-01-01T00:00:00.000Z" }
         }
       },
@@ -55,7 +55,7 @@
         "teamId": "t",
         "scopeId": "s",
         "kind": "token",
-        "token": "qmd_abc",
+        "token": "qm_dsk_abc",
         "expiresAt": "2027-01-01T00:00:00.000Z"
       }
     }

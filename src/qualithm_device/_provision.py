@@ -83,7 +83,7 @@ def claim(  # noqa: PLR0913 -- the request's fields, plus the injected transport
     Args:
         transport: The board's HTTPS client.
         provisioning_url: The provisioning API's base URL, e.g. `https://api.qualithm.com`.
-        code: The claim code, as issued (it starts with `qmc_`).
+        code: The claim code, as issued (it starts with `qm_clm_`).
         now: The current Unix time, recorded as the credential's issue time.
         name: A human-friendly device name to set at claim.
         virtual: Declare the device virtual: it runs on a host, not a board. It counts as a

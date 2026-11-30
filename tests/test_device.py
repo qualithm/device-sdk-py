@@ -52,10 +52,10 @@ class ConnectTest(unittest.TestCase):
         transport = claimed_transport()
         store = MemoryStore()
 
-        device = connect(URL, transport, store, claim_code="qmc_x.y", now=clock(JAN_1_2026))
+        device = connect(URL, transport, store, claim_code="qm_clm_x.y", now=clock(JAN_1_2026))
         device.publish_reading({"temperature": 21.4})
 
-        self.assertEqual(store.saves[-1]["token"], "qmd_abc")
+        self.assertEqual(store.saves[-1]["token"], "qm_dsk_abc")
         self.assertEqual(
             transport.opened[0],
             {
@@ -63,7 +63,7 @@ class ConnectTest(unittest.TestCase):
                 "port": 8883,
                 "client_id": "d",
                 "username": "d",
-                "password": "qmd_abc",
+                "password": "qm_dsk_abc",
                 "key_pem": None,
                 "cert_pem": None,
                 "keepalive_s": 60,
@@ -114,8 +114,8 @@ class ConnectTest(unittest.TestCase):
         )
         store = MemoryStore(fixture["current"])
         device = connect(URL, transport, store, broker_host="gw", now=clock(JAN_21_2026))
-        self.assertEqual(store.saves[-1]["token"], "qmd_new")
-        self.assertEqual(transport.opened[0]["password"], "qmd_new")
+        self.assertEqual(store.saves[-1]["token"], "qm_dsk_new")
+        self.assertEqual(transport.opened[0]["password"], "qm_dsk_new")
         self.assertIsNone(device.renew_error)
         # The stored credential names no zone API, so it renews where it was configured to.
         self.assertEqual(transport.requests[0][1], URL + RENEW)
@@ -132,7 +132,7 @@ class ConnectTest(unittest.TestCase):
             broker_host="gw",
             now=clock(JAN_21_2026),
         )
-        self.assertEqual(transport.opened[0]["password"], "qmd_abc")
+        self.assertEqual(transport.opened[0]["password"], "qm_dsk_abc")
         assert device.renew_error is not None
         self.assertEqual(device.renew_error.status, 429)
 
@@ -168,7 +168,7 @@ class ConnectTest(unittest.TestCase):
                     transport,
                     MemoryStore(),
                     capabilities=capabilities,
-                    claim_code="qmc_x.y",
+                    claim_code="qm_clm_x.y",
                     now=clock(JAN_1_2026),
                 )
             self.assertEqual(transport.requests, [])
@@ -177,14 +177,14 @@ class ConnectTest(unittest.TestCase):
     def test_closes_the_session_when_the_manifest_is_refused(self):
         transport = claimed_transport(max_packet_size=8)
         with self.assertRaises(PayloadTooLargeError):
-            connect(URL, transport, MemoryStore(), claim_code="qmc_x.y", now=clock(JAN_1_2026))
+            connect(URL, transport, MemoryStore(), claim_code="qm_clm_x.y", now=clock(JAN_1_2026))
         self.assertTrue(transport.sessions[0].closed)
 
     def test_reports_a_refused_session(self):
         transport = claimed_transport()
         transport.refuse = True
         with self.assertRaises(GatewayError):
-            connect(URL, transport, MemoryStore(), claim_code="qmc_x.y", now=clock(JAN_1_2026))
+            connect(URL, transport, MemoryStore(), claim_code="qm_clm_x.y", now=clock(JAN_1_2026))
 
 
 def urls(transport):
@@ -207,7 +207,7 @@ class ZoneApiTest(unittest.TestCase):
         transport, store = self.due(ZONE_API)
         device = connect(URL, transport, store, broker_host="gw", now=clock(JAN_21_2026))
         self.assertEqual(urls(transport), [ZONE_API + RENEW])
-        self.assertEqual(device.credential.token, "qmd_new")
+        self.assertEqual(device.credential.token, "qm_dsk_new")
         # The renewal named no API, so the stored one stays.
         self.assertEqual(store.saves[-1]["apiUrl"], ZONE_API)
 
@@ -218,7 +218,7 @@ class ZoneApiTest(unittest.TestCase):
         transport.unreachable_hosts.add("api.test-sg-sin-a.qualithm.com")
         device = connect(URL, transport, store, broker_host="gw", now=clock(JAN_21_2026))
         self.assertEqual(urls(transport), [ZONE_API + RENEW, URL + RENEW])
-        self.assertEqual(device.credential.token, "qmd_new")
+        self.assertEqual(device.credential.token, "qm_dsk_new")
         self.assertIsNone(device.renew_error)
         # The answer through the provisioning URL names the zone API to use from now on.
         self.assertEqual(store.saves[-1]["apiUrl"], "https://api.sg-sin-a.qualithm.com")
@@ -232,7 +232,7 @@ class ZoneApiTest(unittest.TestCase):
             )
             device = connect(URL, transport, store, broker_host="gw", now=clock(JAN_21_2026))
             self.assertEqual(urls(transport), [ZONE_API + RENEW, URL + RENEW])
-            self.assertEqual(device.credential.token, "qmd_new")
+            self.assertEqual(device.credential.token, "qm_dsk_new")
             self.assertIsNone(device.renew_error)
 
     def test_keeps_the_provisioning_url_error_when_both_fail(self):
@@ -276,7 +276,7 @@ class ZoneApiTest(unittest.TestCase):
         assert device.renew_error is not None
         self.assertEqual(device.renew_error.status, 201)
         self.assertEqual(store.saves, [])
-        self.assertEqual(transport.opened[0]["password"], "qmd_abc")
+        self.assertEqual(transport.opened[0]["password"], "qm_dsk_abc")
 
     def test_tries_an_unanswered_provisioning_url_once(self):
         for api_url in (None, URL):
@@ -319,13 +319,13 @@ class MovedGatewayTest(unittest.TestCase):
         transport = FakeTransport({CLAIM: Response(200, claimed), RENEW: renewal})
         transport.unavailable_hosts.add(REFUSING["host"])
         store = MemoryStore()
-        device = connect(URL, transport, store, claim_code="qmc_x.y", now=clock(JAN_1_2026))
+        device = connect(URL, transport, store, claim_code="qm_clm_x.y", now=clock(JAN_1_2026))
         # One renewal, at the zone API the claim named, within the same second as the claim.
         self.assertEqual(urls(transport), [URL + CLAIM, ZONE_API + RENEW])
         self.assertEqual(
             [opened["host"] for opened in transport.opened], [REFUSING["host"], HOME["host"]]
         )
-        self.assertEqual(transport.opened[-1]["password"], "qmd_new")
+        self.assertEqual(transport.opened[-1]["password"], "qm_dsk_new")
         self.assertEqual(store.saves[-1]["broker"], HOME)
         self.assertEqual(store.saves[-1]["issuedAt"], format_iso(JAN_1_2026))
         assert device.credential.broker is not None
@@ -335,7 +335,7 @@ class MovedGatewayTest(unittest.TestCase):
         transport, store = self.moved_transport()
         device = connect(URL, transport, store, now=clock(JAN_2_2026))
         self.assertEqual(transport.opened[-1]["host"], HOME["host"])
-        self.assertEqual(transport.opened[-1]["password"], "qmd_new")
+        self.assertEqual(transport.opened[-1]["password"], "qm_dsk_new")
         self.assertEqual(store.saves[-1]["broker"], HOME)
         assert device.credential.broker is not None
         self.assertEqual(device.credential.broker.to_dict(), HOME)
@@ -358,7 +358,7 @@ class MovedGatewayTest(unittest.TestCase):
             connect(URL, transport, store, now=clock(JAN_2_2026))
         self.assertEqual(len(transport.opened), 1)
         # Stored all the same, so the next boot waits before renewing early again.
-        self.assertEqual(store.saves[-1]["token"], "qmd_new")
+        self.assertEqual(store.saves[-1]["token"], "qm_dsk_new")
         self.assertEqual(store.saves[-1]["issuedAt"], format_iso(JAN_2_2026))
 
     def test_reports_the_refusal_when_renewal_names_no_gateway(self):
@@ -464,7 +464,7 @@ class DeviceTest(unittest.TestCase):
         self.transport = claimed_transport(max_packet_size=256)
         self.store = MemoryStore()
         self.device = connect(
-            URL, self.transport, self.store, claim_code="qmc_x.y", now=clock(JAN_1_2026)
+            URL, self.transport, self.store, claim_code="qm_clm_x.y", now=clock(JAN_1_2026)
         )
         self.session = self.transport.sessions[0]
         self.session.published = []
@@ -489,7 +489,9 @@ class DeviceTest(unittest.TestCase):
     def test_refuses_a_reading_over_64_metrics_before_sending(self):
         # Its own device: 64 metrics outgrow the 256-byte ceiling set up above.
         transport = claimed_transport()
-        device = connect(URL, transport, MemoryStore(), claim_code="qmc_x.y", now=clock(JAN_1_2026))
+        device = connect(
+            URL, transport, MemoryStore(), claim_code="qm_clm_x.y", now=clock(JAN_1_2026)
+        )
         session = transport.sessions[0]
         session.published = []
         with self.assertRaises(TooManyMetricsError) as caught:
@@ -609,8 +611,8 @@ class RenewIfDueTest(unittest.TestCase):
             {"/v1/provision/credentials/renew": Response(201, fixture["body"])}, JAN_21_2026
         )
         self.assertTrue(device.renew_if_due())
-        self.assertEqual(store.saves[-1]["token"], "qmd_new")
-        self.assertEqual(device.credential.token, "qmd_new")
+        self.assertEqual(store.saves[-1]["token"], "qm_dsk_new")
+        self.assertEqual(device.credential.token, "qm_dsk_new")
 
     def test_renews_at_the_zone_api_its_last_renewal_named(self):
         fixture = wire("renew")["token"]
