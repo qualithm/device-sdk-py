@@ -15,7 +15,7 @@ URL = "https://api.example.com"
 # MicroPython has no tempfile.
 STORE_PATH = "/tmp/qualithm-device-test-virtual-credential.json"  # noqa: S108
 SETUP_PATH = "/tmp/qualithm-device-test-virtual-setup.json"  # noqa: S108
-SETUP = {"provisioningUrl": URL, "claimCode": "qmc_x.y"}
+SETUP = {"provisioningUrl": URL, "claimCode": "qm_clm_x.y"}
 
 
 def write_setup(setup):
@@ -86,7 +86,7 @@ class SystemInfoTest(VirtualCase):
     def test_counts_uptime_from_the_connect(self):
         fake_socket.response = http(200, json.dumps(wire("claim")["cases"][1]["body"]).encode())
         fake_time.ticks = 7000
-        virtual.connect(URL, store=self.store(), claim_code="qmc_x.y")
+        virtual.connect(URL, store=self.store(), claim_code="qm_clm_x.y")
         fake_time.ticks = 9000
 
         self.assertEqual(virtual.system_info()["uptime_s"], 2)
@@ -110,10 +110,10 @@ class ConnectTest(VirtualCase):
         claimed = wire("claim")["cases"][1]
         fake_socket.response = http(200, json.dumps(claimed["body"]).encode())
 
-        device = virtual.connect(URL, store=self.store(), claim_code="qmc_x.y")
+        device = virtual.connect(URL, store=self.store(), claim_code="qm_clm_x.y")
         device.publish_reading(virtual.system_info())
 
-        self.assertEqual(claim_body(), {"code": "qmc_x.y", "virtual": True})
+        self.assertEqual(claim_body(), {"code": "qm_clm_x.y", "virtual": True})
         self.assertEqual((self.store().load() or {})["token"], claimed["credential"]["token"])
         client = simple.MQTTClient.instances[0]
         topic, payload = client.published[0]
@@ -131,7 +131,7 @@ class ConnectTest(VirtualCase):
         saved = virtual.DEFAULT_STORE_PATH
         virtual.DEFAULT_STORE_PATH = STORE_PATH
         try:
-            virtual.connect(URL, claim_code="qmc_x.y")
+            virtual.connect(URL, claim_code="qm_clm_x.y")
         finally:
             virtual.DEFAULT_STORE_PATH = saved
 
@@ -147,7 +147,7 @@ class ReadSetupTest(VirtualCase):
     def test_names_what_is_wrong(self):
         for setup, reason in (
             ("not json", "isn't a JSON object"),
-            ({"claimCode": "qmc_x.y"}, "no https provisioningUrl"),
+            ({"claimCode": "qm_clm_x.y"}, "no https provisioningUrl"),
             ({"provisioningUrl": "http://insecure"}, "no https provisioningUrl"),
             ({"provisioningUrl": URL, "claimCode": ""}, "isn't a string"),
         ):

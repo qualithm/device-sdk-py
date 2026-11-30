@@ -220,13 +220,13 @@ class RequestTest(PicoCase):
 class OpenTest(PicoCase):
     def test_opens_a_token_session_over_verified_tls(self):
         session = pico.Transport(timeout_s=5).open(
-            "gw.example.com", 8883, "d", "d", "qmd_abc", None, None, 60
+            "gw.example.com", 8883, "d", "d", "qm_dsk_abc", None, None, 60
         )
 
         client = simple.MQTTClient.instances[0]
         self.assertEqual(
             (client.client_id, client.server, client.port, client.user, client.pswd),
-            ("d", "gw.example.com", 8883, "d", "qmd_abc"),
+            ("d", "gw.example.com", 8883, "d", "qm_dsk_abc"),
         )
         self.assertEqual(client.keepalive, 60)
         self.assertEqual(client.connected, (True, 5))
@@ -448,7 +448,7 @@ class ConnectTest(PicoCase):
         fake_socket.response = http(200, json.dumps(claimed["body"]).encode())
         wlan = pico.join_wifi("home", "secret")
 
-        device = pico.connect(URL, store=pico.FlashStore(STORE_PATH), claim_code="qmc_x.y")
+        device = pico.connect(URL, store=pico.FlashStore(STORE_PATH), claim_code="qm_clm_x.y")
         device.publish_reading(pico.system_info(wlan))
 
         stored = pico.FlashStore(STORE_PATH).load() or {}
@@ -457,7 +457,7 @@ class ConnectTest(PicoCase):
         client = simple.MQTTClient.instances[0]
         self.assertEqual(
             (client.server, client.user, client.pswd),
-            ("gw.test-sg-sin-a.qualithm.com", "d", "qmd_abc"),
+            ("gw.test-sg-sin-a.qualithm.com", "d", "qm_dsk_abc"),
         )
         topic, payload = client.published[0]
         self.assertEqual(topic, "capabilities")
@@ -483,7 +483,7 @@ class ConnectTest(PicoCase):
         fake_time.on_sleep = slot_frees
 
         device = pico.connect(
-            URL, store=pico.FlashStore(STORE_PATH), claim_code="qmc_x.y", light=light
+            URL, store=pico.FlashStore(STORE_PATH), claim_code="qm_clm_x.y", light=light
         )
 
         self.assertIsNotNone(device)
@@ -504,7 +504,7 @@ class ConnectTest(PicoCase):
         }
 
         pico.connect(
-            URL, store=pico.FlashStore(STORE_PATH), claim_code="qmc_x.y", capabilities=[own]
+            URL, store=pico.FlashStore(STORE_PATH), claim_code="qm_clm_x.y", capabilities=[own]
         )
 
         topic, payload = simple.MQTTClient.instances[0].published[0]
@@ -568,9 +568,9 @@ class ConnectTest(PicoCase):
         self.assertIn(
             b"authorization: " + fixture["authorization"].encode(), fake_socket.sockets[0].written
         )
-        self.assertEqual((store.load() or {})["token"], "qmd_new")
-        self.assertEqual(device.credential.token, "qmd_new")
-        self.assertEqual(simple.MQTTClient.instances[0].pswd, "qmd_new")
+        self.assertEqual((store.load() or {})["token"], "qm_dsk_new")
+        self.assertEqual(device.credential.token, "qm_dsk_new")
+        self.assertEqual(simple.MQTTClient.instances[0].pswd, "qm_dsk_new")
 
     def test_an_interrupted_renewal_leaves_a_working_token(self):
         fixture = wire("renew")["token"]
@@ -589,7 +589,7 @@ class ConnectTest(PicoCase):
 
         self.assertIsNotNone(device.renew_error)
         self.assertEqual(store.load(), fixture["current"])
-        self.assertEqual(simple.MQTTClient.instances[0].pswd, "qmd_abc")
+        self.assertEqual(simple.MQTTClient.instances[0].pswd, "qm_dsk_abc")
 
 
 SETUP_PATH = "/tmp/qualithm-device-test-setup.json"  # noqa: S108 -- MicroPython has no tempfile
@@ -608,7 +608,7 @@ def read_back():
 SETUP = {
     "provisioningUrl": URL,
     "wifi": {"ssid": "home", "passphrase": "secret"},
-    "claimCode": "qmc_x.y",
+    "claimCode": "qm_clm_x.y",
 }
 
 
@@ -660,7 +660,7 @@ class StartTest(PicoCase):
 
         with self.assertRaises(pico.WifiError):
             pico.start(setup_path=SETUP_PATH, store=pico.FlashStore(STORE_PATH))
-        self.assertEqual(read_back()["claimCode"], "qmc_x.y")
+        self.assertEqual(read_back()["claimCode"], "qm_clm_x.y")
 
     def test_needs_a_claim_code_or_a_stored_credential(self):
         write_setup({"provisioningUrl": URL, "wifi": {"ssid": "home", "passphrase": "secret"}})
