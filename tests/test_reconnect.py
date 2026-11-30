@@ -63,7 +63,7 @@ class Gateway(FakeTransport):
         super().__init__()
         self.clock = clock
         self.renews = renews
-        self.expiry = {"qmd_0": T0 + LIFETIME_S}
+        self.expiry = {"qm_dsk_0": T0 + LIFETIME_S}
         self.refusals = 0
         #: Sessions to refuse (code 5) before accepting one, as a team at its device limit sees.
         self.limit_refusals = 0
@@ -85,7 +85,7 @@ class Gateway(FakeTransport):
         self.requested_at.append(self.clock())
         if not self.renews:
             return 500, b"oops"
-        secret = "qmd_%d" % len(self.expiry)
+        secret = "qm_dsk_%d" % len(self.expiry)
         expires = self.clock() + self.lifetime_s
         self.expiry[secret] = expires
         body = {
@@ -144,7 +144,7 @@ def credential():
         "teamId": "t",
         "scopeId": "s",
         "kind": "token",
-        "token": "qmd_0",
+        "token": "qm_dsk_0",
         "issuedAt": format_iso(T0),
         "expiresAt": format_iso(T0 + LIFETIME_S),
     }
@@ -195,7 +195,7 @@ class QuickStartTest(unittest.TestCase):
         self.assertEqual(self.readings(), 40)
         # Each renewal reopened the session on the new token before the old one expired.
         passwords = [opened["password"] for opened in self.gateway.opened]
-        self.assertEqual(passwords, ["qmd_0", "qmd_1", "qmd_2", "qmd_3", "qmd_4"])
+        self.assertEqual(passwords, ["qm_dsk_0", "qm_dsk_1", "qm_dsk_2", "qm_dsk_3", "qm_dsk_4"])
         self.assertTrue(all(session.closed for session in self.gateway.sessions[:-1]))
         self.assertEqual(self.slept, [])
         for session in self.gateway.sessions:
@@ -292,21 +292,21 @@ class QuickStartTest(unittest.TestCase):
 
     def test_follows_a_moved_gateway_on_reconnect(self):
         self.clock.seconds += 900  # old enough to renew early
-        self.gateway.expiry["qmd_0"] = T0 + 7200
+        self.gateway.expiry["qm_dsk_0"] = T0 + 7200
         self.device.credential.expires_at = format_iso(T0 + 7200)
         self.gateway.moved_to = "gw2"
         self.gateway.unavailable_hosts = {"gw"}
         self.gateway.sessions[-1].fail = True
         self.device.poll()
         self.assertEqual(self.gateway.opened[-1]["host"], "gw2")
-        self.assertEqual(self.device.credential.token, "qmd_1")
+        self.assertEqual(self.device.credential.token, "qm_dsk_1")
         self.assertEqual(self.slept, [])
 
     def watch_refusals(self, minutes):
         """Refuse every session as unavailable while the reconnect loop runs for `minutes`."""
         # Day-long tokens, so no renewal falls due on time while the gateway refuses.
         self.gateway.lifetime_s = 86400
-        self.gateway.expiry["qmd_0"] = T0 + 86400
+        self.gateway.expiry["qm_dsk_0"] = T0 + 86400
         self.device.credential.expires_at = format_iso(T0 + 86400)
         self.gateway.unavailable_hosts = {"gw"}
         self.gateway.sessions[-1].fail = True
@@ -330,7 +330,7 @@ class QuickStartTest(unittest.TestCase):
         self.assertEqual(
             self.gateway.requested_at, [start, start + 900, start + 1800, start + 2700]
         )
-        self.assertEqual(self.device.credential.token, "qmd_4")
+        self.assertEqual(self.device.credential.token, "qm_dsk_4")
         # Never straight back to the gateway that refused it: every refusal waits first.
         self.assertEqual(len(self.gateway.refused_at), len(self.slept))
         self.assertEqual(len(self.gateway.opened), 1)
@@ -343,7 +343,7 @@ class QuickStartTest(unittest.TestCase):
         self.assertEqual(
             self.gateway.requested_at, [start, start + 900, start + 1800, start + 2700]
         )
-        self.assertEqual(self.device.credential.token, "qmd_0")
+        self.assertEqual(self.device.credential.token, "qm_dsk_0")
 
 
 if __name__ == "__main__":

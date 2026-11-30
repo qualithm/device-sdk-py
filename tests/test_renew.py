@@ -42,7 +42,7 @@ class RenewTest(unittest.TestCase):
             Credential.from_dict(fixture["current"]),
             JAN_21_2026,
         )
-        self.assertEqual(renewed.token, "qmd_new")
+        self.assertEqual(renewed.token, "qm_dsk_new")
         self.assertEqual(renewed.expires_at, "2026-03-02T00:00:00.000Z")
         self.assertEqual(renewed.issued_at, "2026-01-21T00:00:00.000Z")
         _, url, headers, sent = transport.requests[0]

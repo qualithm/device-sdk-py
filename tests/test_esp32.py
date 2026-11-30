@@ -21,7 +21,7 @@ SETUP_PATH = "/tmp/qualithm-device-test-esp32-setup.json"  # noqa: S108 -- Micro
 SETUP = {
     "provisioningUrl": URL,
     "wifi": {"ssid": "home", "passphrase": "secret"},
-    "claimCode": "qmc_x.y",
+    "claimCode": "qm_clm_x.y",
 }
 
 
@@ -166,7 +166,7 @@ class ConnectTest(Esp32Case):
         light = Light()
 
         device = esp32.connect(
-            URL, store=esp32.FlashStore(STORE_PATH), claim_code="qmc_x.y", light=light
+            URL, store=esp32.FlashStore(STORE_PATH), claim_code="qm_clm_x.y", light=light
         )
         device.publish_reading(esp32.system_info(wlan))
 
@@ -188,7 +188,7 @@ class ConnectTest(Esp32Case):
         fake_time.epoch = 2000
         fake_time.seconds = JAN_1_2026 - EPOCH_2000_OFFSET_S
 
-        device = esp32.connect(URL, store=esp32.FlashStore(STORE_PATH), claim_code="qmc_x.y")
+        device = esp32.connect(URL, store=esp32.FlashStore(STORE_PATH), claim_code="qm_clm_x.y")
         device.publish_reading({"t": 1})
 
         _, payload = simple.MQTTClient.instances[0].published[-1]
@@ -196,10 +196,10 @@ class ConnectTest(Esp32Case):
 
     def test_shows_steady_when_it_reconnects(self):
         claim_response()
-        esp32.connect(URL, store=esp32.FlashStore(STORE_PATH), claim_code="qmc_x.y")
+        esp32.connect(URL, store=esp32.FlashStore(STORE_PATH), claim_code="qm_clm_x.y")
         light = Light()
 
-        esp32.connect(URL, store=esp32.FlashStore(STORE_PATH), claim_code="qmc_x.y", light=light)
+        esp32.connect(URL, store=esp32.FlashStore(STORE_PATH), claim_code="qm_clm_x.y", light=light)
 
         self.assertEqual(light.states, ["slow-pulse", "steady"])
 
@@ -213,7 +213,7 @@ class ConnectTest(Esp32Case):
         fake_time.on_sleep = slot_frees
         light = Light()
 
-        esp32.connect(URL, store=esp32.FlashStore(STORE_PATH), claim_code="qmc_x.y", light=light)
+        esp32.connect(URL, store=esp32.FlashStore(STORE_PATH), claim_code="qm_clm_x.y", light=light)
 
         self.assertEqual(len(fake_time.slept), 1)
         self.assertTrue(fake_time.slept[0] >= 60)
@@ -273,7 +273,7 @@ class StartTest(Esp32Case):
         with self.assertRaises(esp32.WifiError):
             esp32.start(setup_path=SETUP_PATH, store=esp32.FlashStore(STORE_PATH), light=light)
 
-        self.assertEqual(self.read_back()["claimCode"], "qmc_x.y")
+        self.assertEqual(self.read_back()["claimCode"], "qm_clm_x.y")
         self.assertEqual(light.states, ["slow-pulse", "steady-red"])
 
     def test_names_a_missing_setup_file(self):

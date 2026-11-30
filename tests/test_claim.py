@@ -24,7 +24,7 @@ class ClaimTest(unittest.TestCase):
         body = wire("claim")["cases"][1]["body"]
         body["data"]["apiUrl"] = "https://api.test-sg-sin-a.qualithm.com/"
         transport = FakeTransport({"/v1/provision/claim": Response(200, body)})
-        credential = claim(transport, "https://api.example.com", "qmc_x.y", JAN_1_2026)
+        credential = claim(transport, "https://api.example.com", "qm_clm_x.y", JAN_1_2026)
         self.assertEqual(credential.api_url, "https://api.test-sg-sin-a.qualithm.com")
         self.assertEqual(credential.to_dict()["apiUrl"], "https://api.test-sg-sin-a.qualithm.com")
 
@@ -33,24 +33,24 @@ class ClaimTest(unittest.TestCase):
             body = wire("claim")["cases"][1]["body"]
             body["data"]["apiUrl"] = value
             transport = FakeTransport({"/v1/provision/claim": Response(200, body)})
-            credential = claim(transport, "https://api.example.com", "qmc_x.y", JAN_1_2026)
+            credential = claim(transport, "https://api.example.com", "qm_clm_x.y", JAN_1_2026)
             self.assertIsNone(credential.api_url)
             self.assertFalse("apiUrl" in credential.to_dict())
 
     def test_posts_the_code_and_name_to_the_claim_endpoint(self):
         body = wire("claim")["cases"][0]["body"]
         transport = FakeTransport({"/v1/provision/claim": Response(200, body)})
-        claim(transport, "https://api.example.com/", "qmc_x.y", JAN_1_2026, name="kitchen")
+        claim(transport, "https://api.example.com/", "qm_clm_x.y", JAN_1_2026, name="kitchen")
         method, url, headers, sent = transport.requests[0]
         self.assertEqual((method, url), ("POST", "https://api.example.com/v1/provision/claim"))
         self.assertEqual(headers["content-type"], "application/json")
-        self.assertEqual(sent, {"code": "qmc_x.y", "name": "kitchen"})
+        self.assertEqual(sent, {"code": "qm_clm_x.y", "name": "kitchen"})
 
     def test_declares_a_virtual_device_at_claim(self):
         body = wire("claim")["cases"][0]["body"]
         transport = FakeTransport({"/v1/provision/claim": Response(200, body)})
-        claim(transport, "https://api.example.com/", "qmc_x.y", JAN_1_2026, virtual=True)
-        self.assertEqual(transport.requests[0][3], {"code": "qmc_x.y", "virtual": True})
+        claim(transport, "https://api.example.com/", "qm_clm_x.y", JAN_1_2026, virtual=True)
+        self.assertEqual(transport.requests[0][3], {"code": "qm_clm_x.y", "virtual": True})
 
     def test_reports_the_platform_message_and_status(self):
         for case in wire("claim")["errors"]:
@@ -67,14 +67,14 @@ class ClaimTest(unittest.TestCase):
         transport = FakeTransport()
         transport.unreachable = True
         with self.assertRaises(ClaimError) as caught:
-            claim(transport, "https://api.example.com", "qmc_x.y", JAN_1_2026)
+            claim(transport, "https://api.example.com", "qm_clm_x.y", JAN_1_2026)
         self.assertIsNone(caught.exception.status)
 
     def test_rejects_a_response_missing_the_secret_with_its_status(self):
         body = {"data": {"deviceId": "d", "scopeId": "s", "teamId": "t"}}
         transport = FakeTransport({"/v1/provision/claim": Response(200, body)})
         with self.assertRaises(ClaimError) as caught:
-            claim(transport, "https://api.example.com", "qmc_x.y", JAN_1_2026)
+            claim(transport, "https://api.example.com", "qm_clm_x.y", JAN_1_2026)
         self.assertEqual(str(caught.exception), "provisioning response has no secret")
         # The endpoint answered, so the status isn't the None of an unreachable one.
         self.assertEqual(caught.exception.status, 200)
