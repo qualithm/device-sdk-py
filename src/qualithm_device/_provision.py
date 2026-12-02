@@ -175,6 +175,7 @@ def enroll_certificate(  # noqa: PLR0913 -- the request, plus the injected trans
         certificate_pem=_field(data, "certificatePem", EnrollError, status),
         ca_certificate_pem=_field(data, "caCertificatePem", EnrollError, status),
         issued_at=format_iso(now),
+        expires_at=_renewed_expiry(data),
         # The platform names the broker and API again at enrollment; keep the claimed ones if it
         # doesn't.
         broker=parse_broker(data.get("broker")) or credential.broker,
