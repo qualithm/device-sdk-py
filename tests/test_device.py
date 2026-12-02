@@ -458,6 +458,15 @@ class RenewDueTest(unittest.TestCase):
         credential.expires_at = None
         self.assertFalse(renew_due(credential, FEB_1_2026))
 
+    def test_renews_a_certificate_stored_without_its_expiry_on_the_default_lifetime(self):
+        credential = Credential.from_dict(wire("renew")["token"]["current"])
+        credential.kind = "cert"
+        credential.issued_at = "2026-01-01T00:00:00.000Z"
+        credential.expires_at = None
+        # Two thirds of 30 days after issue is 21 January.
+        self.assertFalse(renew_due(credential, JAN_21_2026 - 1))
+        self.assertTrue(renew_due(credential, JAN_21_2026))
+
 
 class DeviceTest(unittest.TestCase):
     def setUp(self):

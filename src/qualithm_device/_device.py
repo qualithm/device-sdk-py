@@ -46,6 +46,9 @@ DEFAULT_PORT = 8883
 DEFAULT_KEEPALIVE_S = 60
 #: How far through its lifetime a credential renews: early enough to retry, late enough to be rare.
 RENEW_AT_FRACTION = 2 / 3
+#: The platform's default certificate lifetime, assumed for a certificate credential stored with no
+#: expiry by an SDK that didn't keep it.
+DEFAULT_CERT_LIFETIME_S = 30 * 24 * 60 * 60
 #: The least time between early renewals after a gateway refuses the session as unavailable, which
 #: is how a device learns the gateway it belongs on. Counted from the credential's issue: every
 #: early renewal that works is stored, so a gateway that stays down keeps the device under the
@@ -105,14 +108,18 @@ def renew_due(credential: Credential, now: float) -> bool:
         now: The current Unix time.
 
     Returns:
-        True once `RENEW_AT_FRACTION` of its lifetime has passed; never for one that doesn't expire.
+        True once `RENEW_AT_FRACTION` of its lifetime has passed; never for a token that doesn't
+        expire. A certificate stored without its expiry is taken to have the platform's default
+        lifetime.
     """
     expires = credential.expires_at_s()
-    if expires is None:
+    if expires is None and credential.kind != CERT:
         return False
     from qualithm_device._time import parse_iso  # noqa: PLC0415 -- only for an expiring credential
 
     issued = parse_iso(credential.issued_at)
+    if expires is None:
+        expires = issued + DEFAULT_CERT_LIFETIME_S
     return now >= issued + (expires - issued) * RENEW_AT_FRACTION
 
 
