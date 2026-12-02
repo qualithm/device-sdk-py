@@ -56,6 +56,16 @@ class EnrollTest(unittest.TestCase):
             self.assertEqual(credential.api_url, want)
             self.assertEqual(credential.to_dict()["apiUrl"], want)
 
+    def test_keeps_the_issued_certificate_expiry(self):
+        fixture = wire("enroll")
+        body = fixture["cases"][0]["body"]
+        body["data"]["credential"] = {"kind": "cert", "expiresAt": "2026-01-31T00:00:00.000Z"}
+        transport = FakeTransport({"/v1/provision/credentials/cert": Response(201, body)})
+        claimed = Credential.from_dict(fixture["claimed"])
+        credential = enroll_certificate(transport, FakeCrypto(), "https://x", claimed, JAN_1_2026)
+        self.assertEqual(credential.expires_at, "2026-01-31T00:00:00.000Z")
+        self.assertEqual(credential.to_dict()["expiresAt"], "2026-01-31T00:00:00.000Z")
+
     def test_reports_the_platform_message(self):
         fixture = wire("enroll")
         for case in fixture["errors"]:
