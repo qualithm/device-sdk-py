@@ -64,11 +64,14 @@ jobs:
           uv export --locked --all-groups --no-emit-project --format requirements-txt \
             -o "$RUNNER_TEMP/requirements.txt"
           sed -i '/ @ git+/d' "$RUNNER_TEMP/requirements.txt"
+      # --cache-dir keeps pip-audit off platformdirs' user cache, which
+      # refuses a home directory another user can write to, as the runner's is.
       - name: Run pip-audit
         id: scan
         continue-on-error: true
         run: |
           uvx --from "pip-audit==${PIP_AUDIT_VERSION}" pip-audit --strict --disable-pip \
+            --cache-dir "$RUNNER_TEMP/pip-audit" \
             --requirement "$RUNNER_TEMP/requirements.txt"
       - name: Create app token for pm issue filing
         if: github.event_name != 'pull_request'
