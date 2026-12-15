@@ -2,6 +2,15 @@
 # Runs exactly the commands in .claude/checks.json, which match CI.
 # Enable once per clone: git config core.hooksPath .githooks
 set -e
+
+# Refuse staged secrets before the checks; CI's gitleaks scan stays the authoritative one.
+echo "→ Scanning staged changes for secrets..."
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks git --pre-commit --staged --redact --no-banner --exit-code 1
+else
+  echo "  gitleaks isn't installed, so staged changes weren't scanned"
+fi
+
 exec python3 - <<'PY'
 import json
 import subprocess
