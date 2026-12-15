@@ -149,6 +149,7 @@ class Device:
         broker: "Broker | None" = None,
         broker_host: "str | None" = None,
         broker_port: "int | None" = None,
+        moved: bool = False,
         keepalive_s: int = DEFAULT_KEEPALIVE_S,
         sleep_ms: "Callable[[int], None] | None" = None,
     ) -> None:
@@ -166,6 +167,9 @@ class Device:
         self._broker = broker
         self._broker_host = broker_host
         self._broker_port = broker_port
+        #: Whether the platform sent this process to another gateway, which then outranks
+        #: `broker_host` until the process ends.
+        self._moved = moved
         #: When the last early renewal after an unavailable gateway ran, whether or not it worked.
         self._moved_tried_at: float | None = None
         self._keepalive_s = keepalive_s
@@ -214,10 +218,10 @@ class Device:
                     " again"
                 )
             if self._renew():
-                self._broker = resolve_broker(self._broker_host, self._broker_port, self.credential)
+                self._broker = self._resolve_broker()
             broker = self._broker
             if broker is None:
-                broker = resolve_broker(self._broker_host, self._broker_port, self.credential)
+                broker = self._resolve_broker()
                 self._broker = broker
             try:
                 session = self._resume(broker)
@@ -265,7 +269,13 @@ class Device:
         if renewed.broker is None or renewed.broker == refused:
             return False
         self._broker = renewed.broker
+        self._moved = True
         return True
+
+    def _resolve_broker(self) -> Broker:
+        """The gateway for the current credential: the one it names once the platform moved us."""
+        host = None if self._moved else self._broker_host
+        return resolve_broker(host, self._broker_port, self.credential)
 
     def _resume(self, broker: Broker) -> "Session":
         """Open a session at `broker`, then publish the capabilities and subscribe again."""
@@ -470,7 +480,7 @@ class Device:
         """
         if not self._renew():
             return False
-        self._broker = resolve_broker(self._broker_host, self._broker_port, self.credential)
+        self._broker = self._resolve_broker()
         if not self._closed:
             self._drop()
             self._reconnect()
@@ -638,7 +648,7 @@ def _origin(url: str) -> str:
     return parse_api_url(url) or url.rstrip("/")
 
 
-def connect(  # noqa: PLR0913 -- the hero API takes every option by keyword
+def connect(  # noqa: PLR0913, PLR0915 -- the hero API takes every option by keyword and runs straight through
     provisioning_url: str,
     transport: "Transport",
     store: "Store",
@@ -677,7 +687,8 @@ def connect(  # noqa: PLR0913 -- the hero API takes every option by keyword
         crypto: Key generation and signing; needed only for a certificate credential.
         claim_code: The single-use claim code, read only when nothing is stored.
         name: A human-friendly device name set at claim.
-        broker_host: The gateway to use instead of the one the platform assigned.
+        broker_host: The gateway to use instead of the one the platform assigned, until the
+            platform sends the device to another gateway for the rest of the process.
         broker_port: The gateway port, overriding either source's.
         keepalive_s: The MQTT keep-alive interval.
         now: The clock, in Unix seconds; `time.time` by default.
@@ -723,6 +734,7 @@ def connect(  # noqa: PLR0913 -- the hero API takes every option by keyword
         credential = renewed
 
     broker = resolve_broker(broker_host, broker_port, credential)
+    moved = False
     try:
         session = _open_session(transport, broker, credential, keepalive_s)
     except GatewayUnavailableError as err:
@@ -739,6 +751,7 @@ def connect(  # noqa: PLR0913 -- the hero API takes every option by keyword
         credential = renewed
         broker = renewed.broker
         renew_error = None
+        moved = True
         try:
             session = _open_session(transport, broker, credential, keepalive_s)
         except OSError as retry_err:
@@ -757,6 +770,7 @@ def connect(  # noqa: PLR0913 -- the hero API takes every option by keyword
         broker=broker,
         broker_host=broker_host,
         broker_port=broker_port,
+        moved=moved,
         keepalive_s=keepalive_s,
     )
     device.renew_error = renew_error

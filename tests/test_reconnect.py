@@ -302,6 +302,55 @@ class QuickStartTest(unittest.TestCase):
         self.assertEqual(self.device.credential.token, "qm_dsk_1")
         self.assertEqual(self.slept, [])
 
+    def test_an_on_time_renewal_keeps_a_gateway_followed_on_reconnect(self):
+        self.test_follows_a_moved_gateway_on_reconnect()
+        self.clock.seconds += LIFETIME_S * 2 // 3
+        self.assertTrue(self.device.renew_if_due())
+        self.assertEqual(self.device.credential.token, "qm_dsk_2")
+        self.assertEqual(self.gateway.opened[-1]["host"], "gw2")
+        self.assertEqual(self.slept, [])
+
+    def test_a_reconnect_that_renews_keeps_a_followed_gateway(self):
+        self.test_follows_a_moved_gateway_on_reconnect()
+        self.clock.seconds += LIFETIME_S * 2 // 3
+        self.gateway.sessions[-1].fail = True
+        self.device.poll()
+        self.assertEqual(self.device.credential.token, "qm_dsk_2")
+        self.assertEqual(self.gateway.opened[-1]["host"], "gw2")
+        self.assertEqual(self.slept, [])
+
+    def moved_at_connect(self):
+        """A gateway that sends the device from `gw` to `gw2` as it connects."""
+        self.clock.seconds = T0 + 900  # old enough to renew early, not yet due on time
+        gateway = Gateway(self.clock)
+        gateway.expiry["qm_dsk_0"] = T0 + 7200
+        gateway.moved_to = "gw2"
+        gateway.unavailable_hosts = {"gw"}
+        stored = credential()
+        stored["expiresAt"] = format_iso(T0 + 7200)
+        store = MemoryStore(stored)
+        device = connect(
+            URL, gateway, store, capabilities=[TEMPERATURE], broker_host="gw", now=self.clock
+        )
+        device._sleep_ms = self.sleep
+        return gateway, store, device
+
+    def test_an_on_time_renewal_keeps_a_gateway_followed_at_connect(self):
+        gateway, _, device = self.moved_at_connect()
+        self.assertEqual(gateway.opened[-1]["host"], "gw2")
+        self.clock.seconds += LIFETIME_S * 2 // 3
+        self.assertTrue(device.renew_if_due())
+        self.assertEqual(device.credential.token, "qm_dsk_2")
+        self.assertEqual(gateway.opened[-1]["host"], "gw2")
+        self.assertEqual(self.slept, [])
+
+    def test_a_new_connect_tries_the_configured_host_first(self):
+        gateway, store, device = self.moved_at_connect()
+        device.close()
+        gateway.unavailable_hosts = set()
+        connect(URL, gateway, store, capabilities=[TEMPERATURE], broker_host="gw", now=self.clock)
+        self.assertEqual(gateway.opened[-1]["host"], "gw")
+
     def watch_refusals(self, minutes):
         """Refuse every session as unavailable while the reconnect loop runs for `minutes`."""
         # Day-long tokens, so no renewal falls due on time while the gateway refuses.
