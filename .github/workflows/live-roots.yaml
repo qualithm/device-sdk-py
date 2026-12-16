@@ -90,6 +90,7 @@ jobs:
         with:
           mode: resolve
           title: "${{ github.event.repository.name }}: a live certificate chain no longer ends at a pinned root"
+          label: off-board
           github-token: ${{ steps.app-token.outputs.token }}
       - name: Fail job if the check failed
         if: steps.scan.outcome == 'failure'
