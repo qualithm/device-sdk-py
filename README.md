@@ -161,6 +161,12 @@ code. The reference boards are the M5Stack AtomS3 Lite (S3), Stamp C3 (C3) and N
 and WPA3 Personal networks. It leaves the board's LEDs alone: pass a `pico.StatusLight` on a
 single-colour LED's pin as `light` to show the states in the Pico 2 W's table.
 
+The ESP32-C3 has the least memory of the three. TLS on the C3 needs `main.py`'s imports to leave
+less than 72 KB of the Python heap in use, about 30 KB of your own compiled code on the Qualithm
+image. `qualithm deploy` warns with `tls_memory_low` when a program goes over. The C3 can't run
+Bluetooth while Wi-Fi and TLS are on, so turn Bluetooth off before you join Wi-Fi. For a larger
+program, or Bluetooth alongside Wi-Fi, use an ESP32-S3 or ESP32-C6.
+
 `from qualithm_device import board` picks `pico`, `esp32` or `virtual` for wherever the code runs,
 so one `main.py` runs on each.
 
