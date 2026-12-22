@@ -53,6 +53,12 @@ dependency: the core takes none a board can't install.
 
 ## Generated files
 
-`.github/workflows/ci.yaml` and `.github/micropython-package` are generated from `dx/ci-templates/`
-by `dx ci sync`; never edit them here. Required checks: `CI Required`, `PR Title`,
-`Decision Citations`.
+dx writes `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.github/actions/refresh-pr/`,
+`.github/actions/report-scan-failure/`, `.github/micropython-package`, `tests/wire/README.md`,
+`tests/wire/broker.json`, `tests/wire/capabilities.json`, `tests/wire/claim.json`,
+`tests/wire/command.json`, `tests/wire/credential.json`, `tests/wire/enroll.json`,
+`tests/wire/renew.json`, and the workflows `audit.yaml`, `ci.yaml`, `pr-citations.yaml`,
+`refresh-pr.yaml`, `release.yaml`, `sync-branches.yaml` and `tag-on-release.yaml`: change the
+template in `qualithm/dx` and sync, never the copy here.
+
+Required checks: `CI Required`, `PR Title`, `Decision Citations`.
