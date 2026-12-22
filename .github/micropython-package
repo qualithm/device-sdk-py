@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Vendored by dx ci sync from dx's ci-templates/_micropython-package.py. Do not edit — change the source in dx and re-run dx ci sync.
+# Vendored by dx ci sync from dx/ci-templates/_micropython-package.py. Do not edit; change the source and run dx ci sync.
 """Build and check a MicroPython package's mip release.
 
 package.json is mip's manifest and the version source. Its `urls` name each
