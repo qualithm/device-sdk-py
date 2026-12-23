@@ -59,6 +59,26 @@ MOVED_RENEW_EVERY_S = 900
 #: The first server error status. A zone API that answers one, or doesn't answer, is retried once
 #: at the provisioning URL, which forwards to the device's zone.
 SERVER_ERROR = 500
+DEFAULT_BUFFER_BYTES = 8192
+"""How much memory the readings kept while offline may take: about 40 minutes of a Pico's
+`system_info()` at one a minute, small enough to leave room for the next TLS handshake."""
+#: What a kept reading takes beyond its payload on a 32-bit board: its header and list slot, and
+#: rounding up to the heap's 16-byte blocks.
+READING_OVERHEAD_BYTES = 32
+#: The most readings the gateway takes in one batch.
+MAX_BATCH_READINGS = 100
+#: Where a batch stops growing, so sending one right after a TLS handshake needs only a small block
+#: of memory.
+BATCH_BYTES = 2048
+#: How many batches go out at once, and the wait before each later one. The gateway drops what goes
+#: over a device's publish budget: a burst of 60, then 20 a second.
+BATCH_BURST = 40
+BATCH_WAIT_MS = 50
+#: How long a session stays up before a drop is a new one, not another failure to connect.
+STABLE_S = 60
+_BATCH_START = b'{"readings": ['
+_BATCH_JOIN = b", "
+_BATCH_END = b"]}"
 
 
 def resolve_broker(host: "str | None", port: "int | None", credential: Credential) -> Broker:
@@ -128,6 +148,7 @@ class Device:
 
     The session stays open on its own: a renewed credential reopens it, and a dropped one
     reconnects with `reconnect_delay` backoff, publishing the capabilities and subscribing again.
+    While it is down, `publish_reading` keeps readings in memory and no call waits for the backoff.
 
     Attributes:
         credential: The credential the session authenticated with.
@@ -151,6 +172,7 @@ class Device:
         broker_port: "int | None" = None,
         moved: bool = False,
         keepalive_s: int = DEFAULT_KEEPALIVE_S,
+        buffer_bytes: int = DEFAULT_BUFFER_BYTES,
         sleep_ms: "Callable[[int], None] | None" = None,
     ) -> None:
         """Take over an open session; use `connect()` rather than calling this."""
@@ -179,13 +201,65 @@ class Device:
         self._filters: list[str] = []
         self._manifest = manifest
         self._declared = _declarations(manifest)
+        self._buffer_bytes = buffer_bytes
+        #: Encoded readings taken while offline, oldest first, and their total size.
+        self._buffer: list[bytes] = []
+        self._buffered = 0
+        #: The last session's payload ceiling, checked before a reading is kept.
+        self._limit = session.max_packet_size
+        #: Whether the session has received anything. One that drops before that, and before
+        #: `STABLE_S`, counts as a failed attempt, so a gateway that accepts the device and then
+        #: drops it is backed off. A publish proves nothing: at QoS 0 it only reaches the socket.
+        self._proven = True
+        self._opened_at: float = 0
+        #: Failed attempts since a session last held, and the wait the last one started.
+        self._failures = 0
+        self._failed_at: float = 0
+        self._wait_ms = 0
 
     def _live(self) -> "Session":
-        """The open session, reconnecting first when it dropped."""
+        """The open session, reconnecting first when it dropped.
+
+        Raises:
+            GatewayError: The device is closed, or it is offline and buffers readings.
+        """
+        session = self._connected()
+        if session is None:
+            raise GatewayError("the gateway session is down and hasn't reconnected yet")
+        return session
+
+    def _connected(self) -> "Session | None":
+        """The open session, or None while offline.
+
+        A dropped session gets one attempt, once the backoff has run out. A device that doesn't
+        buffer readings waits here until the gateway accepts it instead.
+        """
         if self._closed:
             raise GatewayError("device is closed")
-        session = self._session
-        return self._reconnect() if session is None else session
+        if self._session is not None:
+            return self._session
+        if not self._buffer_bytes:
+            return self._reconnect()
+        waited_ms = (self._now() - self._failed_at) * 1000
+        # A clock set back would otherwise hold the device offline until it caught up.
+        if self._failures and 0 <= waited_ms < self._wait_ms:
+            return None
+        return self._attempt()
+
+    def _lost(self) -> None:
+        """Drop a session that failed in use."""
+        self._drop()
+        if self._proven or self._now() - self._opened_at >= STABLE_S:
+            self._failures = 0
+        else:
+            self._failed()
+
+    def _failed(self, *, refused: bool = False) -> None:
+        """Count a failed attempt and start the wait before the next one."""
+        self._failures += 1
+        self._failed_at = self._now()
+        delay = refused_delay if refused else reconnect_delay
+        self._wait_ms = delay(self._failures)
 
     def _drop(self) -> None:
         """Forget a session that failed, closing what is left of it."""
@@ -200,6 +274,21 @@ class Device:
     def _reconnect(self) -> "Session":
         """Open a new session, retrying with backoff until the gateway accepts one.
 
+        Raises:
+            CredentialError: The credential expired: claim the device again.
+            GatewayError: No broker is known.
+            PayloadTooLargeError: The manifest exceeds the new session's ceiling.
+        """
+        self._failures = 0
+        while True:
+            session = self._attempt()
+            if session is not None:
+                return session
+            self._sleep_ms(self._wait_ms)
+
+    def _attempt(self) -> "Session | None":
+        """Try once to open a new session; None when that failed, which starts the backoff.
+
         A refusal (code 5) is kept in `refusal` and retried after `refused_delay`, so a board
         comes back on its own once, for example, a connected-device slot frees.
 
@@ -208,40 +297,44 @@ class Device:
             GatewayError: No broker is known.
             PayloadTooLargeError: The manifest exceeds the new session's ceiling.
         """
-        attempt = 0
-        followed = False
-        while True:
-            expires = self.credential.expires_at_s()
-            if expires is not None and self._now() >= expires:
-                raise CredentialError(
-                    f"the credential expired at {self.credential.expires_at}: claim the device"
-                    " again"
-                )
-            if self._renew():
-                self._broker = self._resolve_broker()
-            broker = self._broker
-            if broker is None:
-                broker = self._resolve_broker()
-                self._broker = broker
+        expires = self.credential.expires_at_s()
+        if expires is not None and self._now() >= expires:
+            raise CredentialError(
+                f"the credential expired at {self.credential.expires_at}: claim the device again"
+            )
+        if self._renew() or self._broker is None:
+            self._broker = self._resolve_broker()
+        broker = self._broker
+        for followed in (False, True):
             try:
                 session = self._resume(broker)
             except SessionRefusedError as err:
                 self.refusal = _refused_error(broker, err)
-                attempt += 1
-                self._sleep_ms(refused_delay(attempt))
-                continue
+                self._failed(refused=True)
+                return None
             except GatewayUnavailableError:
-                if self._follow_moved_gateway(broker) and not followed:
-                    # Straight to the gateway renewal named, once.
-                    followed = True
-                    continue
-            except OSError:
                 pass
+            except OSError:
+                break
+            except PayloadTooLargeError:
+                self._failed()
+                raise
+            except MemoryError:
+                # The readings kept are what can give way, so the device gets back online.
+                self._failed()
+                if not self._buffer:
+                    raise
+                self._discard((len(self._buffer) + 1) // 2)
+                return None
             else:
                 self.refusal = None
                 return session
-            attempt += 1
-            self._sleep_ms(reconnect_delay(attempt))
+            # Straight to the gateway renewal named, once.
+            if followed or not self._follow_moved_gateway(broker):
+                break
+            broker = self._broker
+        self._failed()
+        return None
 
     def _follow_moved_gateway(self, refused: Broker) -> bool:
         """Renew early after `refused` turned the session away as unavailable.
@@ -250,15 +343,21 @@ class Device:
             True when the renewal names another gateway, which `_broker` now holds.
         """
         now = self._now()
-        renewed = _renew_for_moved_gateway(
-            self.credential,
-            self._transport,
-            self._crypto,
-            self._store,
-            self._provisioning_url,
-            now,
-            tried_at=self._moved_tried_at,
-        )
+        try:
+            renewed = _renew_for_moved_gateway(
+                self.credential,
+                self._transport,
+                self._crypto,
+                self._store,
+                self._provisioning_url,
+                now,
+                tried_at=self._moved_tried_at,
+            )
+        except OSError:
+            # Renewed but not stored: still an attempt, so the next one waits its turn.
+            self._moved_tried_at = now
+            self._failed()
+            raise
         if renewed is None:
             return False
         self._moved_tried_at = now
@@ -278,17 +377,54 @@ class Device:
         return resolve_broker(host, self._broker_port, self.credential)
 
     def _resume(self, broker: Broker) -> "Session":
-        """Open a session at `broker`, then publish the capabilities and subscribe again."""
+        """Open a session at `broker`, publish the capabilities, subscribe, and send the buffer."""
         session = _open_session(self._transport, broker, self.credential, self._keepalive_s)
         self._session = session
+        self._proven = False
+        self._opened_at = self._now()
+        self._limit = session.max_packet_size
+        ready = False
         try:
             _publish_manifest(session, self._manifest)
             for topic_filter in self._filters:
                 session.subscribe(topic_filter)
-        except (OSError, PayloadTooLargeError):
-            self._drop()
-            raise
+            self._flush(session)
+            ready = True
+        finally:
+            # Whatever went wrong, never leave a session open that is only partly set up.
+            if not ready:
+                self._drop()
         return session
+
+    def _keep(self, reading: bytes) -> None:
+        """Buffer a reading, dropping the oldest to make room; one that can't fit isn't kept."""
+        size = len(reading) + READING_OVERHEAD_BYTES
+        if size > self._buffer_bytes:
+            return
+        while self._buffered + size > self._buffer_bytes:
+            self._discard(1)
+        self._buffer.append(reading)
+        self._buffered += size
+
+    def _discard(self, count: int) -> None:
+        """Remove the `count` oldest readings from the buffer."""
+        for reading in self._buffer[:count]:
+            self._buffered -= len(reading) + READING_OVERHEAD_BYTES
+        del self._buffer[:count]
+
+    def _flush(self, session: "Session") -> None:
+        """Send the buffered readings, oldest first. A batch leaves the buffer once it is sent."""
+        limit = session.max_packet_size
+        sent = 0
+        while self._buffer:
+            count, body = _next_batch(self._buffer, limit)
+            # Only a reading alone is ever too large, when this gateway's ceiling is the lower.
+            if limit is None or len(body) <= limit:
+                if sent >= BATCH_BURST:
+                    self._sleep_ms(BATCH_WAIT_MS)
+                session.publish(TELEMETRY_TOPIC, body)
+                sent += 1
+            self._discard(count)
 
     def publish(self, topic: str, payload: "bytes | str") -> None:
         """Publish to a device-relative topic, reconnecting first when the session dropped.
@@ -301,7 +437,8 @@ class Device:
             TopicError: The topic breaks the grammar.
             PayloadTooLargeError: The payload exceeds the ceiling the gateway advertised.
             CredentialError: The session dropped and the credential has expired.
-            GatewayError: The device is closed, or the publish failed on a fresh session too.
+            GatewayError: The device is closed or offline, or the publish failed on a fresh
+                session too.
         """
         check_publish_topic(topic)
         body = payload.encode() if isinstance(payload, str) else payload
@@ -313,7 +450,7 @@ class Device:
             try:
                 session.publish(topic, body)
             except OSError as err:
-                self._drop()
+                self._lost()
                 if retry:
                     raise GatewayError(f"publish to {topic} failed: {err}") from err
             else:
@@ -321,6 +458,10 @@ class Device:
 
     def publish_reading(self, metrics: "dict[str, float]", ts_ms: "int | None" = None) -> None:
         """Publish a reading the platform stores: each metric's name and number, at one time.
+
+        While the session is down the reading is kept in memory, up to `connect()`'s
+        `buffer_bytes`, and sent after the reconnect, before any newer one. When the memory is
+        full, the oldest reading is dropped.
 
         Args:
             metrics: The readings, e.g. `{"temperature": 21.4}`.
@@ -331,12 +472,29 @@ class Device:
             TooManyMetricsError: The reading carries more than 64 metrics.
             PayloadTooLargeError: The reading exceeds the gateway's ceiling.
             CredentialError: The session dropped and the credential has expired.
-            GatewayError: The device is closed, or the publish failed on a fresh session too.
+            GatewayError: The device is closed; or, with buffering off, the publish failed on a
+                fresh session too.
         """
         if len(metrics) > MAX_METRICS:
             raise TooManyMetricsError(MAX_METRICS, len(metrics))
         when = int(self._now() * 1000) if ts_ms is None else ts_ms
-        self.publish(TELEMETRY_TOPIC, telemetry_payload(metrics, when))
+        reading = telemetry_payload(metrics, when)
+        if not self._buffer_bytes:
+            self.publish(TELEMETRY_TOPIC, reading)
+            return
+        for _ in range(2):
+            session = self._connected()
+            if self._limit is not None and len(reading) > self._limit:
+                raise PayloadTooLargeError(self._limit, len(reading))
+            if session is None:
+                break
+            try:
+                session.publish(TELEMETRY_TOPIC, reading)
+            except OSError:
+                self._lost()
+            else:
+                return
+        self._keep(reading)
 
     def subscribe(self, topic_filter: str) -> None:
         """Subscribe to a device-relative topic filter, kept across reconnects.
@@ -347,7 +505,8 @@ class Device:
         Raises:
             TopicError: The filter breaks the grammar.
             CredentialError: The session dropped and the credential has expired.
-            GatewayError: The device is closed, or the subscribe failed on a fresh session too.
+            GatewayError: The device is closed or offline, or the subscribe failed on a fresh
+                session too.
         """
         check_topic_filter(topic_filter)
         if topic_filter in self._filters:
@@ -357,7 +516,7 @@ class Device:
             try:
                 session.subscribe(topic_filter)
             except OSError as err:
-                self._drop()
+                self._lost()
                 if retry:
                     raise GatewayError(f"subscribe to {topic_filter} failed: {err}") from err
             else:
@@ -409,7 +568,8 @@ class Device:
     def poll(self) -> "list[tuple[str, bytes]]":
         """Service the session, run command handlers, and return every other message.
 
-        A dropped session reconnects first, waiting `reconnect_delay` between refused attempts.
+        A dropped session makes one attempt to reconnect first, once `reconnect_delay` has passed
+        since the last; while it is down there are no messages.
         A command with no handler, whose payload doesn't decode, or whose value doesn't fit the
         declared capability comes back with the rest; its handler isn't called.
 
@@ -418,18 +578,22 @@ class Device:
 
         Raises:
             CredentialError: The session dropped and the credential has expired.
-            GatewayError: The device is closed, or a fresh session dropped too.
+            GatewayError: The device is closed; or, with buffering off, a fresh session dropped
+                too.
         """
         messages: list[tuple[str, bytes]] = []
         for retry in (False, True):
-            session = self._live()
+            session = self._connected()
+            if session is None:
+                return []
             try:
                 messages = session.poll()
             except OSError as err:
-                self._drop()
-                if retry:
+                self._lost()
+                if retry and not self._buffer_bytes:
                     raise GatewayError(f"session dropped: {err}") from err
             else:
+                self._proven = self._proven or bool(messages)
                 break
         rest: list[tuple[str, bytes]] = []
         for topic, payload in messages:
@@ -472,24 +636,57 @@ class Device:
         for an expired one. A failure is kept in `renew_error` while the current credential is
         still valid, and retried later.
 
+        While the session is down this is one more call that may reconnect, which renews first, so
+        a renewal waits for the same backoff.
+
         Returns:
             True when a renewed credential was stored.
 
         Raises:
+            CredentialError: The session dropped and the credential has expired.
             GatewayError: No broker is known for the renewed credential.
         """
+        if self._session is None and self._buffer_bytes and not self._closed:
+            before = self.credential
+            self._connected()
+            return self.credential is not before
         if not self._renew():
             return False
         self._broker = self._resolve_broker()
         if not self._closed:
             self._drop()
-            self._reconnect()
+            self._connected()
         return True
 
     def close(self) -> None:
         """Disconnect. The device can't be used afterwards; `connect()` again to reconnect."""
         self._closed = True
         self._drop()
+
+
+def _next_batch(buffer: "list[bytes]", limit: "int | None") -> "tuple[int, bytes]":
+    """The next payload to send from `buffer`, and how many readings it takes.
+
+    Args:
+        buffer: Encoded readings, oldest first; at least one.
+        limit: The gateway's payload ceiling, if it named one.
+    """
+    ceiling = BATCH_BYTES if limit is None else min(BATCH_BYTES, limit)
+    size = len(_BATCH_START) + len(_BATCH_END) + len(buffer[0])
+    parts = [_BATCH_START, buffer[0]]
+    count = 1
+    while count < len(buffer) and count < MAX_BATCH_READINGS:
+        size += len(_BATCH_JOIN) + len(buffer[count])
+        if size > ceiling:
+            break
+        parts.append(_BATCH_JOIN)
+        parts.append(buffer[count])
+        count += 1
+    if count == 1:
+        return 1, buffer[0]
+    parts.append(_BATCH_END)
+    # One join, so the body is only ever in memory once.
+    return count, b"".join(parts)
 
 
 def _publish_manifest(session: "Session", manifest: "dict[str, object]") -> None:
@@ -660,6 +857,7 @@ def connect(  # noqa: PLR0913, PLR0915 -- the hero API takes every option by key
     broker_host: "str | None" = None,
     broker_port: "int | None" = None,
     keepalive_s: int = DEFAULT_KEEPALIVE_S,
+    buffer_bytes: int = DEFAULT_BUFFER_BYTES,
     now: "Callable[[], float] | None" = None,
     virtual: bool = False,
 ) -> Device:
@@ -691,6 +889,9 @@ def connect(  # noqa: PLR0913, PLR0915 -- the hero API takes every option by key
             platform sends the device to another gateway for the rest of the process.
         broker_port: The gateway port, overriding either source's.
         keepalive_s: The MQTT keep-alive interval.
+        buffer_bytes: How much memory the readings taken while offline may use. When it is full
+            the oldest is dropped. 0 turns buffering off: each call then waits until the gateway
+            accepts the device again.
         now: The clock, in Unix seconds; `time.time` by default.
         virtual: Declare the device virtual at claim: it runs on a host, not a board.
 
@@ -772,6 +973,7 @@ def connect(  # noqa: PLR0913, PLR0915 -- the hero API takes every option by key
         broker_port=broker_port,
         moved=moved,
         keepalive_s=keepalive_s,
+        buffer_bytes=buffer_bytes,
     )
     device.renew_error = renew_error
     try:

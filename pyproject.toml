@@ -1,7 +1,7 @@
 [project]
 name = "qualithm-device"
 # 0.0.0 marks the package unreleased; package.json carries the same version.
-version = "0.11.2"
+version = "0.12.0"
 description = "Device SDK for MicroPython and Python devices connecting to Qualithm."
 readme = "README.md"
 license = "Apache-2.0"
@@ -72,12 +72,12 @@ reportMissingModuleSource = false
 # src/ checks against the board stubs and stubs/ (what they lack); only the tests see the fakes.
 executionEnvironments = [
   { root = "src", extraPaths = ["stubs"] },
-  { root = "tests", extraPaths = ["tests/fakes"] },
+  { root = "tests", extraPaths = ["tests/fakes", "examples"] },
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "tests_cpython"]
-pythonpath = ["tests/fakes"]
+pythonpath = ["tests/fakes", "examples"]
 addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importlib"]
 xfail_strict = true
 
