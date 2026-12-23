@@ -276,8 +276,9 @@ list only what a device declares.
 | `enum`    | `options`, at least one string           | one of the options  |
 | `trigger` | none                                     | `None`              |
 
-A sensor's `metric` names the reading it reports, as `publish_reading` sends it. On a Pico, pass
-your own sensors to `pico.connect` and it declares them after the board's:
+A sensor's `metric` names the reading it reports, as `publish_reading` sends it: 1 to 64 letters,
+digits, `_`, `.` or `-`. On a Pico, pass your own sensors to `pico.connect` and it declares them
+after the board's:
 
 ```python
 device = pico.connect(
