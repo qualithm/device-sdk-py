@@ -106,7 +106,9 @@ The board's LED shows where it is:
 
 A board the gateway refuses (code 5) flashes for attention, waits at least a minute, then pulses
 and tries again until the gateway accepts it: check Usage in the app for the team's
-connected-device limit or a parked device.
+connected-device limit or a parked device. When its device was deleted, or its credential revoked,
+the board stops with a `CredentialError` after a few minutes. Delete the device in the app if it's
+still there, then run `qualithm deploy` to claim the board again as a new device.
 
 Pass `light=None` to leave the LED to your own code. To show your own state later, pass a
 `pico.StatusLight()` as `light` and call its `show()` with one of `ui.LIGHT_STEPS`.
@@ -349,7 +351,9 @@ across restarts. A device reconnecting on its own also waits 15 minutes after an
 failed. A new `connect()` call doesn't know about that failure.
 
 Once the credential has expired, as when renewal kept failing until its expiry, a reconnect raises
-`CredentialError`: claim the device again.
+`CredentialError`: claim the device again. A gateway that keeps refusing the device doesn't say
+why, so the SDK asks the platform, and raises `CredentialError` when the device was deleted or its
+token revoked. A device with a certificate isn't asked about, and keeps trying until that expires.
 
 ### Error Handling
 
@@ -359,7 +363,7 @@ Every error subclasses `QualithmDeviceError`:
 | ---------------------- | --------------------------------------------------------------------------- |
 | `CapabilityError`      | a capability is missing or invalid, or a command key is invalid or a sensor |
 | `ClaimError`           | the claim endpoint is unreachable or rejects the code                       |
-| `CredentialError`      | nothing is stored and there's no claim code, or the credential expired      |
+| `CredentialError`      | there's no credential or claim code, or it expired or was revoked           |
 | `EnrollError`          | certificate enrollment fails                                                |
 | `RenewError`           | renewal fails; kept in `device.renew_error`, never raised by `connect`      |
 | `GatewayError`         | no broker is known, the session is refused, or the device is offline        |
