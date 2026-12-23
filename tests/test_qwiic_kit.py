@@ -8,6 +8,7 @@ import unittest
 sys.path.append("examples")
 
 import qwiic_kit
+from ssd1306 import SSD1306_I2C
 
 from qualithm_device._capability import build_manifest
 
@@ -22,28 +23,29 @@ class Bus:
         self.addresses = list(addresses)
         self.memory = {STATUS: b"\x00", ACCELERATION: struct.pack("<hhh", 0, 0, 16000)}
         self.climate = climate(26214, 29360)
-        self.unplugged = False
+        #: The addresses that don't answer.
+        self.unplugged = []
 
     def scan(self):
         return self.addresses
 
-    def _answer(self):
-        if self.unplugged:
+    def _answer(self, address):
+        if address in self.unplugged:
             raise OSError(19)
 
     def writeto(self, address, data):
-        self._answer()
+        self._answer(address)
 
     def readfrom(self, address, count):
-        self._answer()
+        self._answer(address)
         return self.climate[:count]
 
     def writeto_mem(self, address, register, data):
-        self._answer()
+        self._answer(address)
         self.memory[register] = data
 
     def readfrom_mem(self, address, register, count):
-        self._answer()
+        self._answer(address)
         return self.memory[register][:count]
 
 
@@ -100,6 +102,7 @@ class QwiicKitTest(unittest.TestCase):
     def test_a_move_is_counted_once(self):
         bus = Bus(0x18)
         motion = qwiic_kit.Motion(bus)
+        motion.setup()
         self.assertFalse(motion.moved())
         bus.memory[ACCELERATION] = struct.pack("<hhh", 8000, 0, 16000)
         self.assertTrue(motion.moved())
@@ -134,17 +137,22 @@ class QwiicKitTest(unittest.TestCase):
         device.handlers["button_light"](True)
         self.assertEqual(bus.memory[0x19], b"\xff")
         device.handlers["message"]("hello")
-        self.assertEqual(kit.display._screen.shown, ["hello"])
+        self.assertEqual(SSD1306_I2C.shown, ["hello"])
         device.handlers["message"]("blank")
-        self.assertEqual(kit.display._screen.shown, [])
+        self.assertEqual(SSD1306_I2C.shown, [])
 
     def test_a_command_survives_a_loose_cable(self):
         bus, kit = full()
         device = Device()
         kit.take_commands(device)
-        bus.unplugged = True
+        bus.unplugged = [0x6F, 0x3C]
         device.handlers["button_light"](True)
-        self.assertEqual(bus.memory[0x19], b"\x00")
+        device.handlers["message"]("hello")
+        self.assertFalse(0x19 in bus.memory)
+        # Plugged back in, the button takes up the light it was last asked for.
+        bus.unplugged = []
+        kit.events()
+        self.assertEqual(bus.memory[0x19], b"\xff")
 
     def test_sends_an_event_at_once_and_everything_when_due(self):
         bus, kit = full()
@@ -158,12 +166,37 @@ class QwiicKitTest(unittest.TestCase):
         for metric in ("temperature", "accel_z", "moves", "button_presses", "uptime_s"):
             self.assertIn(metric, device.readings[1])
 
-    def test_skips_a_reading_when_a_module_stops_answering(self):
+    def test_one_missing_module_costs_only_its_own_readings(self):
+        for address, lost, kept in (
+            (0x44, "temperature", "accel_z"),
+            (0x18, "accel_z", "temperature"),
+            (0x6F, "button_presses", "accel_z"),
+        ):
+            bus, kit = full()
+            device = Device()
+            bus.unplugged = [address]
+            qwiic_kit.step(kit, device, True)
+            self.assertFalse(lost in device.readings[0])
+            self.assertIn(kept, device.readings[0])
+            self.assertIn("uptime_s", device.readings[0])
+            bus.unplugged = []
+            qwiic_kit.step(kit, device, True)
+            self.assertIn(lost, device.readings[1])
+
+    def test_sets_up_the_accelerometer_again_when_it_is_plugged_back_in(self):
         bus, kit = full()
-        bus.unplugged = True
         device = Device()
         qwiic_kit.step(kit, device, True)
-        self.assertEqual(device.readings, [])
+        bus.unplugged = [0x18]
+        qwiic_kit.step(kit, device, False)
+        # Off after losing power, and moved while it was away.
+        bus.memory[0x20] = b"\x07"
+        bus.memory[ACCELERATION] = struct.pack("<hhh", 16000, 0, 0)
+        bus.unplugged = []
+        qwiic_kit.step(kit, device, True)
+        self.assertEqual(bus.memory[0x20], b"\x57")
+        self.assertEqual(device.readings[-1]["accel_x"], 1.0)
+        self.assertEqual(device.readings[-1]["moves"], 0)
 
 
 if __name__ == "__main__":
