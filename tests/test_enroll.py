@@ -32,6 +32,7 @@ class EnrollTest(unittest.TestCase):
             self.assertIsNone(credential.token)
             assert credential.broker is not None
             self.assertEqual(credential.broker.to_dict(), case["broker"])
+            self.assertEqual(credential.api_url, case["apiUrl"])
             _, url, headers, sent = transport.requests[0]
             self.assertEqual(url, "https://api.example.com/v1/provision/credentials/cert")
             self.assertEqual(headers["authorization"], fixture["authorization"])
@@ -46,6 +47,7 @@ class EnrollTest(unittest.TestCase):
         ):
             fixture = wire("enroll")
             body = fixture["cases"][0]["body"]
+            body["data"].pop("apiUrl")
             if named is not None:
                 body["data"]["apiUrl"] = named
             transport = FakeTransport({"/v1/provision/credentials/cert": Response(201, body)})
