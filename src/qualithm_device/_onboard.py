@@ -123,22 +123,26 @@ def connect_until_accepted(
     connect: "Callable[[], Device]",
     light: "Light | None",
     sleep_ms: "Callable[[int], None]",
+    refused: "Callable[[], None]",
 ) -> "Device":
     """Connect, retrying each gateway refusal (code 5) after `refused_delay` until one is accepted.
 
     A board that starts while its team is at its connected-device limit connects once a slot
-    frees, instead of staying offline until someone restarts it. The light shows attention while
-    it waits, then pulses again for the next attempt.
+    frees, instead of staying offline until someone restarts it. One whose device was deleted never
+    can, so it stops. The light shows attention while it waits, then pulses again for the next
+    attempt.
 
     Args:
         connect: One connect attempt.
         light: The status light, or None.
         sleep_ms: Waits the given milliseconds.
+        refused: Told of each refusal; raises `CredentialError` once the device is known to be gone.
 
     Returns:
         The connected device.
 
     Raises:
+        CredentialError: The device was deleted or its credential revoked.
         QualithmDeviceError: Any failure `connect` raises other than a refusal.
         OSError: A network failure `connect` raises.
     """
@@ -150,6 +154,7 @@ def connect_until_accepted(
             refusals += 1
             if light is not None:
                 light.show("steady-red")
+            refused()
             sleep_ms(refused_delay(refusals))
             if light is not None:
                 light.show("slow-pulse")

@@ -30,7 +30,11 @@ import time
 import machine
 import network
 
-from qualithm_device._device import DEFAULT_BUFFER_BYTES, DEFAULT_KEEPALIVE_S
+from qualithm_device._device import (
+    DEFAULT_BUFFER_BYTES,
+    DEFAULT_KEEPALIVE_S,
+    refused_check,
+)
 from qualithm_device._device import connect as _connect
 from qualithm_device._errors import QualithmDeviceError
 from qualithm_device._micropython import (
@@ -301,7 +305,7 @@ def connect(  # noqa: PLR0913 -- the core connect()'s options, by keyword
 
     A gateway refusal (code 5) is retried after `refused_delay` until the gateway accepts the
     board, so a board that starts while its team is at its connected-device limit connects once a
-    slot frees.
+    slot frees. A board whose device was deleted stops with a `CredentialError` instead.
 
     Returns:
         The connected device.
@@ -309,7 +313,7 @@ def connect(  # noqa: PLR0913 -- the core connect()'s options, by keyword
     Raises:
         CapabilityError: A declaration is invalid, or reuses a system sensor's key.
         CredentialError: Nothing is stored and there's no claim code, or the stored credential
-            is malformed or expired (claim the device again).
+            is malformed, expired or revoked (claim the device again).
         ClaimError: The claim failed.
         GatewayError: No broker is known, the gateway refused the session, or the manifest
             publish failed.
@@ -337,6 +341,7 @@ def connect(  # noqa: PLR0913 -- the core connect()'s options, by keyword
             ),
             status,
             _sleep_ms,
+            refused_check(transport, store, provisioning_url, unix_clock(time)),
         )
     except (QualithmDeviceError, OSError):
         if status is not None:

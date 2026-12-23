@@ -20,6 +20,7 @@ from qualithm_device._time import format_iso
 URL = "https://api.example.com"
 ZONE_API = "https://api.test-sg-sin-a.qualithm.com"
 RENEW = "/v1/provision/credentials/renew"
+CHECK = "/v1/provision/credential"
 T0 = 1767225600
 #: An 11-minute credential, as the dev proof mints.
 LIFETIME_S = 660
@@ -81,10 +82,14 @@ class Gateway(FakeTransport):
         self.refused_at = []
         #: Open sessions that take the manifest, then fail.
         self.flaky = False
+        #: What each API answers about a refused device's credential: a status, or an error.
+        self.checks = {}
 
     def request(self, method, url, headers, body):
         self.requests.append((method, url, headers, body))
         self.requested_at.append(self.clock())
+        if url.endswith(CHECK):
+            return self.check(url)
         if not self.renews:
             return 500, b"oops"
         secret = "qm_dsk_%d" % len(self.expiry)
@@ -102,6 +107,12 @@ class Gateway(FakeTransport):
         if self.api_url:
             body["data"]["apiUrl"] = self.api_url
         return 201, json.dumps(body).encode()
+
+    def check(self, url):
+        answer = self.checks.get(url[: -len(CHECK)], 200)
+        if isinstance(answer, int):
+            return answer, b"{}"
+        raise answer
 
     def open(self, host, port, client_id, username, password, key_pem, cert_pem, keepalive_s):  # noqa: PLR0917
         if self.refusals:
@@ -717,6 +728,93 @@ class OfflineTest(unittest.TestCase):
         self.clock.seconds += 86400
         with self.assertRaises(CredentialError):
             self.read(1)
+
+
+class RefusedDeviceTest(unittest.TestCase):
+    """What a running device does while the gateway refuses it (code 5)."""
+
+    def setUp(self):
+        self.clock = Clock(T0)
+        self.gateway = Gateway(self.clock)
+        self.gateway.expiry = {"qm_dsk_0": T0 + 86400}
+        stored = credential()
+        stored["expiresAt"] = format_iso(T0 + 86400)
+        self.device = connect(
+            URL,
+            self.gateway,
+            MemoryStore(stored),
+            capabilities=[TEMPERATURE],
+            broker_host="gw",
+            now=self.clock,
+        )
+        self.gateway.limit_refusals = 1000
+
+    def refused_for(self, minutes):
+        """Take a reading a minute while the gateway refuses every session."""
+        self.gateway.sessions[-1].fail = True
+        for _ in range(minutes):
+            self.clock.seconds += 60
+            self.device.publish_reading({"temperature": 21.0})
+
+    def asked(self):
+        return [url for _, url, _, _ in self.gateway.requests]
+
+    def test_stops_within_minutes_once_its_device_is_deleted(self):
+        self.gateway.checks = {URL: 401}
+        with self.assertRaises(CredentialError) as caught:
+            self.refused_for(12)
+        self.assertIn("deleted", str(caught.exception))
+        self.assertIn("qualithm deploy", str(caught.exception))
+        self.assertIsInstance(self.device.refusal, GatewayRefusedError)
+        method, url, headers, body = self.gateway.requests[0]
+        self.assertEqual((method, url, body), ("GET", URL + CHECK, None))
+        self.assertTrue(headers["authorization"].startswith("Basic "))
+
+    def test_stops_when_it_is_deleted_after_a_long_refusal(self):
+        self.refused_for(120)
+        self.gateway.checks = {URL: 401}
+        with self.assertRaises(CredentialError):
+            self.refused_for(25)
+
+    def test_keeps_trying_while_parked_and_asks_every_15_minutes(self):
+        self.refused_for(240)
+        self.assertTrue(8 <= len(self.asked()) <= 16)
+        self.assertEqual(set(self.asked()), {URL + CHECK})
+        at = self.gateway.requested_at
+        self.assertTrue(all(at[i + 1] - at[i] >= 900 for i in range(len(at) - 1)))
+        self.gateway.limit_refusals = 0
+        self.clock.seconds += 300
+        self.device.poll()
+        self.assertIsNone(self.device.refusal)
+
+    def test_does_not_ask_about_one_refusal(self):
+        self.gateway.checks = {URL: 401}
+        self.gateway.limit_refusals = 1
+        self.refused_for(10)
+        self.assertEqual(self.asked(), [])
+        self.assertIsNone(self.device.refusal)
+
+    def test_only_a_401_stops_it(self):
+        for answer in (200, 403, 404, 429, 500, 503, OSError("unreachable"), MemoryError()):
+            self.setUp()
+            self.gateway.checks = {URL: answer}
+            self.refused_for(60)
+            self.assertTrue(len(self.asked()) >= 2, repr(answer))
+
+    def test_asks_the_provisioning_url_before_believing_a_zone(self):
+        self.device.credential.api_url = ZONE_API
+        self.gateway.checks = {ZONE_API: 401}
+        self.refused_for(12)
+        self.assertEqual(self.asked(), [ZONE_API + CHECK, URL + CHECK])
+        self.gateway.checks = {ZONE_API: 401, URL: 401}
+        with self.assertRaises(CredentialError):
+            self.refused_for(25)
+
+    def test_never_asks_about_a_certificate(self):
+        self.device.credential.kind = "cert"
+        self.gateway.checks = {URL: 401}
+        self.refused_for(60)
+        self.assertEqual(self.asked(), [])
 
 
 if __name__ == "__main__":
