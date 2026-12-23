@@ -18,6 +18,7 @@ from qualithm_device._errors import (
     CredentialError,
     GatewayUnavailableError,
     SessionRefusedError,
+    ShortOfMemoryError,
 )
 from qualithm_device._roots import ROOTS
 
@@ -25,6 +26,14 @@ from qualithm_device._roots import ROOTS
 CONNACK_SERVER_UNAVAILABLE = 3
 #: The MQTT 3.1.1 CONNACK return code for not authorized.
 CONNACK_NOT_AUTHORIZED = 5
+
+#: How too little memory surfaces in a TLS connection: ENOMEM; EBUSY, which is also how
+#: MicroPython reports mbedTLS's MBEDTLS_ERR_MPI_ALLOC_FAILED; lwIP's ENOBUFS; and ETIMEDOUT, when
+#: the board can't hold the packets that arrive.
+_MEMORY_ERRNOS = (12, 16, 105, 116)
+#: The least ESP-IDF heap a handshake gets by with. An ESP32-C3 needed about 44 KB: one with 50 KB
+#: free passed every handshake, one with 36 KB failed them all.
+TLS_FLOOR_BYTES = 45 * 1024
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
@@ -190,6 +199,27 @@ class Session:
             pass
 
 
+def _short_of_memory(err: OSError) -> "ShortOfMemoryError | None":
+    """The error for a connection that failed for lack of memory, or None when it had enough.
+
+    The numbers alone don't say: EBUSY can be a busy resource, and a timeout a slow network. So the
+    ESP-IDF heap, where mbedTLS and lwIP allocate, must be below what a handshake needs too.
+    """
+    if not err.args or err.args[0] not in _MEMORY_ERRNOS:
+        return None
+    try:
+        import esp32  # noqa: PLC0415 -- only an ESP32 has it
+    except ImportError:
+        return None
+    free = sum([region[1] for region in esp32.idf_heap_info(esp32.HEAP_DATA)])
+    if free >= TLS_FLOOR_BYTES:
+        return None
+    return ShortOfMemoryError(
+        "not enough memory for tls on this board: %d bytes free, and it needs about %d"
+        % (free, TLS_FLOOR_BYTES)
+    )
+
+
 def _mqtt(call: "Callable[..., object]", *args: object) -> object:
     """Run a umqtt call, raising its protocol failures as the OSError the core expects."""
     try:
@@ -256,6 +286,7 @@ class Transport:
             The status and body.
 
         Raises:
+            ShortOfMemoryError: The board hasn't the memory for TLS.
             OSError: The URL isn't https, the server is unreachable or its certificate doesn't
                 verify, or the response is malformed.
         """
@@ -266,8 +297,11 @@ class Transport:
             raw.settimeout(self._timeout_s)
             raw.connect(address)
             stream = _context(self._cadata, None, None).wrap_socket(raw, server_hostname=host)
-        except OSError:
+        except OSError as err:
             raw.close()
+            short = _short_of_memory(err)
+            if short is not None:
+                raise short from err
             raise
         except ValueError as err:
             # MicroPython raises a certificate that doesn't verify as a ValueError.
@@ -315,6 +349,7 @@ class Transport:
             The open session.
 
         Raises:
+            ShortOfMemoryError: The board hasn't the memory for TLS.
             OSError: The gateway is unreachable, its certificate doesn't verify, or it refused
                 the connection.
         """
@@ -329,8 +364,11 @@ class Transport:
         )
         try:
             _mqtt(client.connect, True, self._timeout_s)
-        except OSError:
+        except OSError as err:
             _close_socket(client)
+            short = _short_of_memory(err)
+            if short is not None:
+                raise short from err
             raise
         return Session(client, keepalive_s, self._now)
 

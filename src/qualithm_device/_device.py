@@ -12,9 +12,11 @@ from qualithm_device._errors import (
     GatewayError,
     GatewayRefusedError,
     GatewayUnavailableError,
+    LowMemoryError,
     PayloadTooLargeError,
     RenewError,
     SessionRefusedError,
+    ShortOfMemoryError,
     TooManyMetricsError,
     TopicError,
 )
@@ -737,8 +739,10 @@ def _open_session(
     )
 
 
-def _gateway_error(broker: Broker, err: OSError) -> GatewayError:
+def _gateway_error(broker: Broker, err: OSError) -> "GatewayError | LowMemoryError":
     """The error for a session the gateway at `broker` didn't open."""
+    if isinstance(err, ShortOfMemoryError):
+        return LowMemoryError(str(err))
     if isinstance(err, SessionRefusedError):
         return _refused_error(broker, err)
     return GatewayError(f"failed to connect to the gateway at {broker.host}:{broker.port}: {err}")
@@ -903,6 +907,7 @@ def connect(  # noqa: PLR0913, PLR0915 -- the hero API takes every option by key
         CredentialError: Nothing is stored and there's no claim code, or the stored credential
             is malformed or expired (claim the device again).
         ClaimError: The claim failed.
+        LowMemoryError: The board hasn't enough free memory for TLS.
         GatewayError: No broker is known, the gateway refused the session, or the manifest
             publish failed.
         PayloadTooLargeError: The manifest exceeds the gateway's ceiling.
