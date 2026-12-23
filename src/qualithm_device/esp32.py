@@ -25,7 +25,7 @@ import time
 import esp32
 import network
 
-from qualithm_device._device import DEFAULT_KEEPALIVE_S
+from qualithm_device._device import DEFAULT_BUFFER_BYTES, DEFAULT_KEEPALIVE_S
 from qualithm_device._device import connect as _connect
 from qualithm_device._errors import QualithmDeviceError
 from qualithm_device._micropython import (
@@ -191,6 +191,7 @@ def connect(  # noqa: PLR0913 -- the core connect()'s options, by keyword
     broker_host: "str | None" = None,
     broker_port: "int | None" = None,
     keepalive_s: int = DEFAULT_KEEPALIVE_S,
+    buffer_bytes: int = DEFAULT_BUFFER_BYTES,
     light: "Light | None" = None,
 ) -> "Device":
     """Connect the board, declaring `SYSTEM_SENSORS` and any capabilities of its own.
@@ -208,6 +209,9 @@ def connect(  # noqa: PLR0913 -- the core connect()'s options, by keyword
         broker_host: The gateway to use instead of the one the platform assigned.
         broker_port: The gateway port, overriding either source's.
         keepalive_s: The MQTT keep-alive interval.
+        buffer_bytes: How much memory the readings taken while offline may use. When it is full
+            the oldest is dropped. 0 turns buffering off: each call then waits until the gateway
+            accepts the device again.
         light: A status light to show the connect's progress on, or None to leave the LEDs alone.
 
     A gateway refusal (code 5) is retried after `refused_delay` until the gateway accepts the
@@ -242,6 +246,7 @@ def connect(  # noqa: PLR0913 -- the core connect()'s options, by keyword
                 broker_host=broker_host,
                 broker_port=broker_port,
                 keepalive_s=keepalive_s,
+                buffer_bytes=buffer_bytes,
                 now=unix_clock(time),
             ),
             light,
@@ -266,6 +271,7 @@ def start(  # noqa: PLR0913 -- connect()'s options, by keyword
     broker_host: "str | None" = None,
     broker_port: "int | None" = None,
     keepalive_s: int = DEFAULT_KEEPALIVE_S,
+    buffer_bytes: int = DEFAULT_BUFFER_BYTES,
     light: "Light | None" = None,
 ) -> "Device":
     """Join Wi-Fi and connect with the setup file `qualithm deploy` wrote.
@@ -282,6 +288,9 @@ def start(  # noqa: PLR0913 -- connect()'s options, by keyword
         broker_host: The gateway to use instead of the one the platform assigned.
         broker_port: The gateway port, overriding either source's.
         keepalive_s: The MQTT keep-alive interval.
+        buffer_bytes: How much memory the readings taken while offline may use. When it is full
+            the oldest is dropped. 0 turns buffering off: each call then waits until the gateway
+            accepts the device again.
         light: A status light to show progress on, or None to leave the LEDs alone.
 
     Returns:
@@ -315,6 +324,7 @@ def start(  # noqa: PLR0913 -- connect()'s options, by keyword
         broker_host=broker_host,
         broker_port=broker_port,
         keepalive_s=keepalive_s,
+        buffer_bytes=buffer_bytes,
         light=light,
     )
     if code is not None:
