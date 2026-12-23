@@ -242,6 +242,22 @@ class ConnectTest(Esp32Case):
         self.assertTrue(fake_time.slept[0] >= 60)
         self.assertEqual(light.states, ["slow-pulse", "steady-red", "slow-pulse", "q-once"])
 
+    def test_stops_when_its_device_was_deleted(self):
+        claim_response()
+        store = esp32.FlashStore(STORE_PATH)
+        esp32.connect(URL, store=store, claim_code="qm_clm_x.y").close()
+        simple.MQTTClient.refuse = 5
+        fake_socket.response = http(401, b'{"message": "device credentials are invalid"}')
+        light = Light()
+
+        with self.assertRaises(CredentialError) as caught:
+            esp32.connect(URL, store=store, light=light)
+
+        self.assertIn("qualithm deploy", str(caught.exception))
+        # It waits out the first refusal, which can pass by itself, and asks after the second.
+        self.assertEqual(len(fake_time.slept), 1)
+        self.assertEqual(light.states[-1], "steady-red")
+
     def test_shows_attention_when_the_connect_fails(self):
         light = Light()
 

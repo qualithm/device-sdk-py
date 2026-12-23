@@ -23,10 +23,12 @@ if TYPE_CHECKING:
 CLAIM_PATH = "/v1/provision/claim"
 CERT_PATH = "/v1/provision/credentials/cert"
 RENEW_PATH = "/v1/provision/credentials/renew"
+CHECK_PATH = "/v1/provision/credential"
 #: The prefix of the bytes a device signs to renew a certificate.
 RENEW_PROOF_TAG = "qualithm-renew-v1"
 _OK_MIN = 200
 _OK_MAX = 299
+_UNAUTHORIZED = 401
 
 
 def _url(provisioning_url: str, path: str) -> str:
@@ -206,6 +208,32 @@ def renew_proof(signed_at: str, csr_pem: str) -> bytes:
         The message to sign.
     """
     return f"{RENEW_PROOF_TAG}\n{signed_at}\n{csr_pem}".encode()
+
+
+def credential_refused(
+    transport: "Transport", provisioning_url: str, credential: Credential
+) -> bool:
+    """Whether the platform says a token credential will never work again.
+
+    The gateway's refusal (code 5) doesn't say: a deleted device gets the same one as a device that
+    is parked or over its team's plan limit. This asks the platform, and changes nothing there.
+
+    Args:
+        transport: The board's HTTPS client.
+        provisioning_url: The API's base URL, as for `renew`.
+        credential: The refused credential.
+
+    Returns:
+        True only when the platform answered 401: the device was deleted, or the credential revoked.
+        Any other answer, or none, says nothing.
+    """
+    try:
+        status, _ = transport.request(
+            "GET", _url(provisioning_url, CHECK_PATH), {"authorization": _basic(credential)}, None
+        )
+    except (OSError, MemoryError):
+        return False
+    return status == _UNAUTHORIZED
 
 
 def renew(
