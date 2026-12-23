@@ -17,6 +17,8 @@ declares what the device can do.
   credential.
 - **A session that stays up.** A renewal reopens the session on the new credential, and a dropped
   session reconnects with backoff, so the main loop has no reconnect code.
+- **Readings kept while offline.** A device that loses its connection goes on taking readings, then
+  sends the ones it kept once it is back.
 - **Capabilities declared on every connect.** Dashboards and automations list what a device
   declares, so every device declares at least one capability.
 - **Certificate enrollment.** A token credential upgrades to an mTLS certificate.
@@ -163,7 +165,8 @@ single-colour LED's pin as `light` to show the states in the Pico 2 W's table.
 
 The ESP32-C3 has the least memory of the three. TLS on the C3 needs `main.py`'s imports to leave
 less than 72 KB of the Python heap in use, about 30 KB of your own compiled code on the Qualithm
-image. `qualithm deploy` warns with `tls_memory_low` when a program goes over. The C3 can't run
+image. `qualithm deploy` warns with `tls_memory_low` when a program goes over. Leave room for the
+readings kept while offline too, up to 8 KB by default. The C3 can't run
 Bluetooth while Wi-Fi and TLS are on, so turn Bluetooth off before you join Wi-Fi. For a larger
 program, or Bluetooth alongside Wi-Fi, use an ESP32-S3 or ESP32-C6.
 
@@ -307,10 +310,28 @@ back from `poll()` with the other messages.
 ### Renewal and reconnecting
 
 Call `device.renew_if_due()` from the main loop. A renewed credential is stored, and the session
-reopens on it before the old one expires. When the session drops, the next `publish()` or `poll()`
-reconnects first, waiting `reconnect_delay(attempt)` milliseconds between refused attempts, then
-declares the capabilities and subscribes to its topics again. The loop needs no reconnect code of
-its own.
+reopens on it before the old one expires. When the session drops, the next call reconnects, then
+declares the capabilities, subscribes to its topics again and sends the readings it kept. The loop
+needs no reconnect code of its own.
+
+While the gateway is out of reach, the loop keeps running:
+
+- `publish_reading()` keeps each reading in memory. After the reconnect they go out oldest first, in
+  batches of up to 100, before any new reading.
+- `poll()` returns an empty list.
+- `publish()`, `subscribe()` and a first `on_command()` raise `GatewayError`. Only readings are
+  kept.
+
+Each call makes at most one attempt to reconnect, and only once `reconnect_delay(attempt)`
+milliseconds have passed since the last one failed, or `refused_delay(attempt)` after a refusal.
+
+Kept readings take up to 8 KB, about 40 minutes of `system_info()` at one a minute. When that is
+full, or the board runs short of memory as it reconnects, the oldest are dropped. Set `buffer_bytes` on `connect()` or `start()` to keep more or fewer. They
+are lost if the board restarts. `buffer_bytes=0` keeps none: each call then waits until the gateway
+accepts the device again.
+
+A dropped connection takes the device a while to notice, up to a few minutes when Wi-Fi goes without
+warning. Readings it sent in that time can be lost.
 
 Renewals go to the API of the device's zone. The platform names it at claim and at each renewal,
 and the SDK stores it with the credential. A credential without one, such as one an earlier SDK
@@ -340,7 +361,7 @@ Every error subclasses `QualithmDeviceError`:
 | `CredentialError`      | nothing is stored and there's no claim code, or the credential expired      |
 | `EnrollError`          | certificate enrollment fails                                                |
 | `RenewError`           | renewal fails; kept in `device.renew_error`, never raised by `connect`      |
-| `GatewayError`         | no broker is known, the session is refused, or a fresh one fails too        |
+| `GatewayError`         | no broker is known, the session is refused, or the device is offline        |
 | `GatewayRefusedError`  | a `GatewayError` for a refusal (code 5); a reconnect keeps it in `refusal`  |
 | `TopicError`           | a topic, command payload or reading breaks the grammar                      |
 | `PayloadTooLargeError` | a payload exceeds the ceiling the gateway advertised                        |
