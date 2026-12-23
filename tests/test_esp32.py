@@ -289,7 +289,7 @@ class LowMemoryTest(Esp32Case):
         self.assertTrue(fake_socket.sockets[0].closed)
 
     def test_keeps_the_error_when_memory_was_not_short_or_the_cause_is_another(self):
-        # EBUSY and a timeout with memory to spare, then a reset connection on a board that is short.
+        # EBUSY and a timeout with memory to spare, then a reset when it is short.
         for errno, free in ((16, 46_080), (116, 46_080), (104, 6_000)):
             fake_esp32.idf_free = [free]
             fake_tls.handshake_error = OSError(errno)

@@ -202,8 +202,8 @@ class Session:
 def _short_of_memory(err: OSError) -> "ShortOfMemoryError | None":
     """The error for a connection that failed for lack of memory, or None when it had enough.
 
-    The numbers alone don't say: EBUSY can be a busy resource, and a timeout a slow network. So the ESP-IDF heap, where mbedTLS
-    and lwIP allocate, must be below what a handshake needs too.
+    The numbers alone don't say: EBUSY can be a busy resource, and a timeout a slow network. So the
+    ESP-IDF heap, where mbedTLS and lwIP allocate, must be below what a handshake needs too.
     """
     if not err.args or err.args[0] not in _MEMORY_ERRNOS:
         return None
