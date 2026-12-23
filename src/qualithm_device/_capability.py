@@ -10,7 +10,11 @@ A declaration is a dict, one per capability:
 """
 
 from qualithm_device._errors import CapabilityError
-from qualithm_device._subject import is_valid_capability_key
+from qualithm_device._subject import (
+    METRIC_NAME_RULE,
+    is_valid_capability_key,
+    is_valid_metric_name,
+)
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
@@ -77,6 +81,10 @@ def _sensor_config(key: str, declaration: "Mapping[str, object]") -> "dict[str, 
     metric = declaration.get("metric")
     if not isinstance(metric, str) or not metric:
         raise CapabilityError(f"sensor capability {key} requires a metric name")
+    if not is_valid_metric_name(metric):
+        raise CapabilityError(
+            f"sensor capability {key} has an invalid metric name {metric!r}: {METRIC_NAME_RULE}"
+        )
     config: dict[str, object] = {"metric": metric}
     _optional_unit(key, declaration, config)
     return config

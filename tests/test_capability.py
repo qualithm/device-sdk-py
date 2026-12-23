@@ -26,6 +26,17 @@ class BuildManifestTest(unittest.TestCase):
             with self.assertRaises(CapabilityError):
                 build_manifest(declarations)
 
+    def test_rejects_a_metric_name_the_platform_would_leave_out(self):
+        # The platform keeps the rest of such a manifest, so the device would never learn of it.
+        for metric in ("temp C", "a/b", "temp\u00b0", "m" * 65):
+            with self.assertRaises(CapabilityError) as caught:
+                build_manifest([{"key": "t", "type": "sensor", "metric": metric}])
+            message = str(caught.exception)
+            self.assertIn("sensor capability t has an invalid metric name", message)
+            self.assertIn("use 1 to 64 letters", message)
+        for metric in ("temp", "Temp_1.max-5m", "m" * 64, "_"):
+            build_manifest([{"key": "t", "type": "sensor", "metric": metric}])
+
     def test_rejects_a_list_that_is_not_a_list(self):
         with self.assertRaises(CapabilityError):
             build_manifest("power")  # pyright: ignore[reportArgumentType] -- an untyped caller

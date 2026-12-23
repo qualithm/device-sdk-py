@@ -13,6 +13,7 @@ MANIFEST_TOPIC = "capabilities"
 COMMAND_PREFIX = "command/"
 COMMAND_FILTER = "command/#"
 MAX_KEY_LENGTH = 64
+METRIC_NAME_RULE = "use 1 to 64 letters, digits, '_', '.' or '-'"
 _KEY_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
 
@@ -28,6 +29,20 @@ def is_valid_capability_key(key: str) -> bool:
     if not key or len(key) > MAX_KEY_LENGTH or key[0] not in _KEY_CHARS:
         return False
     return all(char in _KEY_CHARS or char in "_-" for char in key[1:])
+
+
+def is_valid_metric_name(name: str) -> bool:
+    """Whether the platform stores a metric by this name: 1 to 64 letters, digits, `_`, `.` or `-`.
+
+    Args:
+        name: The metric name.
+
+    Returns:
+        True when it does.
+    """
+    return 0 < len(name) <= MAX_KEY_LENGTH and all(
+        char in _KEY_CHARS or char in "_.-" for char in name
+    )
 
 
 def _levels(topic: str) -> "list[str]":
@@ -146,11 +161,13 @@ def telemetry_payload(metrics: "dict[str, float]", ts_ms: int) -> bytes:
         The JSON payload for the `telemetry` topic.
 
     Raises:
-        TopicError: There are no metrics, or a value isn't a number.
+        TopicError: There are no metrics, a name is invalid, or a value isn't a number.
     """
     if not metrics:
         raise TopicError("a reading needs at least one metric")
     for name, value in metrics.items():
-        if not name or isinstance(value, bool) or not isinstance(value, (int, float)):  # pyright: ignore[reportUnnecessaryIsInstance] -- callers aren't typed on a board
+        if not is_valid_metric_name(name):
+            raise TopicError(f"invalid metric name {name!r}: {METRIC_NAME_RULE}")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):  # pyright: ignore[reportUnnecessaryIsInstance] -- callers aren't typed on a board
             raise TopicError(f"metric {name!r} must be a number")
     return json.dumps({"ts": ts_ms, "metrics": metrics}).encode()
