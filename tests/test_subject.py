@@ -72,6 +72,6 @@ class TelemetryTest(unittest.TestCase):
         )
 
     def test_rejects_a_reading_the_platform_wouldnt_store(self):
-        for metrics in ({}, {"on": True}, {"label": "x"}, {"": 1}):
+        for metrics in ({}, {"on": True}, {"label": "x"}, {"": 1}, {"temp C": 1}, {"m" * 65: 1}):
             with self.assertRaises(TopicError):
                 telemetry_payload(metrics, 0)  # pyright: ignore[reportArgumentType] -- the wrong types under test

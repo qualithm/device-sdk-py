@@ -470,7 +470,7 @@ class Device:
             ts_ms: When they were taken, in Unix milliseconds; now by default.
 
         Raises:
-            TopicError: There are no metrics, or a value isn't a number.
+            TopicError: There are no metrics, a name is invalid, or a value isn't a number.
             TooManyMetricsError: The reading carries more than 64 metrics.
             PayloadTooLargeError: The reading exceeds the gateway's ceiling.
             CredentialError: The session dropped and the credential has expired.
