@@ -100,26 +100,36 @@ def join_wifi(ssid: str, password: str, *, timeout_s: int = WIFI_TIMEOUT_S) -> "
     wlan = network.WLAN(network.STA_IF)
     wlan.active(True)
     if not wlan.isconnected():
-        wlan.connect(ssid, password)
+        _join(wlan, ssid, password)
         # The port reports a failed join as the driver's disconnect reason in place of a status.
         waiting = (network.STAT_IDLE, network.STAT_CONNECTING, network.STAT_GOT_IP)
         deadline = time.time() + timeout_s
-        failed = None
+        failed = reason = None
         while not wlan.isconnected():
             status = wlan.status()
             if status not in waiting:
                 # A failed join can pass on a cold boot, so join again until the deadline.
                 if failed is None:
-                    wlan.connect(ssid, password)
-                failed = status
+                    _join(wlan, ssid, password)
+                failed = reason = status
             else:
                 failed = None
             if time.time() >= deadline:
-                raise _join_failed(ssid, timeout_s, failed)
+                raise _join_failed(ssid, timeout_s, reason)
             time.sleep(_POLL_S)
     set_clock()
     _station[:] = [wlan]
     return wlan
+
+
+def _join(wlan: "network.WLAN", ssid: str, password: str) -> None:
+    try:
+        wlan.connect(ssid, password)
+    except OSError:
+        # The driver retries a join by itself, for an earlier program too, and takes no new
+        # settings while it does.
+        wlan.disconnect()
+        wlan.connect(ssid, password)
 
 
 def _join_failed(ssid: str, timeout_s: int, status: "int | None") -> WifiError:
