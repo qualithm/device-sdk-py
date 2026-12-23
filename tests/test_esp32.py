@@ -79,6 +79,17 @@ class JoinWifiTest(Esp32Case):
                 esp32.join_wifi("home", "secret", timeout_s=1)
             self.assertIn(reason, str(caught.exception))
 
+    def test_joins_while_the_driver_is_joining_by_itself(self):
+        network.WLAN.joining = True
+        esp32.join_wifi("home", "secret")
+        self.assertEqual(network.WLAN.instances[0].joined, ("home", "secret"))
+
+    def test_names_the_reason_when_time_runs_out_during_another_try(self):
+        network.WLAN.statuses = [network.STAT_NO_AP_FOUND, network.STAT_CONNECTING]
+        with self.assertRaises(esp32.WifiError) as raised:
+            esp32.join_wifi("home", "secret", timeout_s=1)
+        self.assertIn("no network with that name", str(raised.exception))
+
     def test_joins_again_when_a_failed_status_passes(self):
         network.WLAN.statuses = [
             network.STAT_WRONG_PASSWORD,

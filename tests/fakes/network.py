@@ -19,6 +19,8 @@ class WLAN:
 
     statuses = [STAT_GOT_IP]  # noqa: RUF012 -- state a test scripts
     connected = False
+    #: Whether the driver is joining by itself, when it refuses new settings, as an ESP32's does.
+    joining = False
     rssi = -60
     instances = []  # noqa: RUF012 -- state a test scripts
 
@@ -34,7 +36,12 @@ class WLAN:
     def active(self, is_active):
         self.is_active = is_active
 
+    def disconnect(self):
+        WLAN.joining = False
+
     def connect(self, ssid, password, security=None):
+        if WLAN.joining:
+            raise OSError("Wifi Internal State Error")
         self.joined = (ssid, password)
         self.joins += 1
         self.security = security
@@ -61,5 +68,6 @@ class WLAN:
 def reset():
     WLAN.statuses = [STAT_GOT_IP]
     WLAN.connected = False
+    WLAN.joining = False
     WLAN.rssi = -60
     WLAN.instances = []
