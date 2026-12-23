@@ -1,0 +1,170 @@
+"""The Qwiic kit example, against a scripted I2C bus."""
+# pyright: reportArgumentType=false, reportOptionalMemberAccess=false
+
+import struct
+import sys
+import unittest
+
+sys.path.append("examples")
+
+import qwiic_kit
+
+from qualithm_device._capability import build_manifest
+
+STATUS = 0x03
+ACCELERATION = 0xA8
+
+
+class Bus:
+    """An I2C bus whose modules answer from registers a test sets."""
+
+    def __init__(self, *addresses):
+        self.addresses = list(addresses)
+        self.memory = {STATUS: b"\x00", ACCELERATION: struct.pack("<hhh", 0, 0, 16000)}
+        self.climate = climate(26214, 29360)
+        self.unplugged = False
+
+    def scan(self):
+        return self.addresses
+
+    def _answer(self):
+        if self.unplugged:
+            raise OSError(19)
+
+    def writeto(self, address, data):
+        self._answer()
+
+    def readfrom(self, address, count):
+        self._answer()
+        return self.climate[:count]
+
+    def writeto_mem(self, address, register, data):
+        self._answer()
+        self.memory[register] = data
+
+    def readfrom_mem(self, address, register, count):
+        self._answer()
+        return self.memory[register][:count]
+
+
+class Device:
+    """A device that keeps its readings and command handlers."""
+
+    def __init__(self):
+        self.readings = []
+        self.handlers = {}
+
+    def on_command(self, key, handler):
+        self.handlers[key] = handler
+
+    def publish_reading(self, reading):
+        self.readings.append(reading)
+
+
+def climate(temperature, humidity):
+    """What an SHT45 answers for two raw values."""
+    data = b""
+    for raw in (temperature, humidity):
+        value = struct.pack(">H", raw)
+        data += value + bytes([qwiic_kit.crc8(value)])
+    return data
+
+
+def full():
+    bus = Bus(0x18, 0x3C, 0x44, 0x6F)
+    return bus, qwiic_kit.Kit(bus)
+
+
+class QwiicKitTest(unittest.TestCase):
+    def setUp(self):
+        self._system_info = qwiic_kit.board.system_info
+        qwiic_kit.board.system_info = lambda: {"uptime_s": 1}
+
+    def tearDown(self):
+        qwiic_kit.board.system_info = self._system_info
+
+    def test_the_checksum_matches_sensirions_example(self):
+        self.assertEqual(qwiic_kit.crc8(b"\xbe\xef"), 0x92)
+
+    def test_climate_converts_both_values(self):
+        reading = qwiic_kit.Climate(Bus(0x44)).read()
+        self.assertEqual(reading, {"temperature": 25.0, "humidity": 50.0})
+
+    def test_climate_refuses_a_bad_checksum_in_either_value(self):
+        good = climate(26214, 29360)
+        for at in (2, 5):
+            bus = Bus(0x44)
+            bus.climate = good[:at] + bytes([good[at] ^ 1]) + good[at + 1 :]
+            self.assertRaises(OSError, qwiic_kit.Climate(bus).read)
+
+    def test_a_move_is_counted_once(self):
+        bus = Bus(0x18)
+        motion = qwiic_kit.Motion(bus)
+        self.assertFalse(motion.moved())
+        bus.memory[ACCELERATION] = struct.pack("<hhh", 8000, 0, 16000)
+        self.assertTrue(motion.moved())
+        self.assertFalse(motion.moved())
+        self.assertEqual(
+            motion.read(), {"accel_x": 0.5, "accel_y": 0.0, "accel_z": 1.0, "moves": 1}
+        )
+
+    def test_a_click_is_counted_once_and_a_press_alone_is_not(self):
+        bus = Bus(0x6F)
+        button = qwiic_kit.Button(bus)
+        bus.memory[STATUS] = b"\x05"
+        self.assertFalse(button.clicked())
+        bus.memory[STATUS] = b"\x03"
+        self.assertTrue(button.clicked())
+        self.assertFalse(button.clicked())
+        self.assertEqual(button.read(), {"button_presses": 1})
+
+    def test_declares_only_the_modules_found(self):
+        keys = [entry["key"] for entry in qwiic_kit.Kit(Bus(0x44)).capabilities()]
+        self.assertEqual(keys, ["temperature", "humidity"])
+        self.assertEqual(qwiic_kit.Kit(Bus()).capabilities(), [])
+
+    def test_the_full_kit_declares_a_valid_manifest(self):
+        manifest = build_manifest(full()[1].capabilities())
+        self.assertEqual(len(manifest["capabilities"]), 9)
+
+    def test_commands_reach_the_light_and_the_display(self):
+        bus, kit = full()
+        device = Device()
+        kit.take_commands(device)
+        device.handlers["button_light"](True)
+        self.assertEqual(bus.memory[0x19], b"\xff")
+        device.handlers["message"]("hello")
+        self.assertEqual(kit.display._screen.shown, ["hello"])
+        device.handlers["message"]("blank")
+        self.assertEqual(kit.display._screen.shown, [])
+
+    def test_a_command_survives_a_loose_cable(self):
+        bus, kit = full()
+        device = Device()
+        kit.take_commands(device)
+        bus.unplugged = True
+        device.handlers["button_light"](True)
+        self.assertEqual(bus.memory[0x19], b"\x00")
+
+    def test_sends_an_event_at_once_and_everything_when_due(self):
+        bus, kit = full()
+        device = Device()
+        qwiic_kit.step(kit, device, False)
+        self.assertEqual(device.readings, [])
+        bus.memory[STATUS] = b"\x02"
+        qwiic_kit.step(kit, device, False)
+        self.assertEqual(device.readings, [{"button_presses": 1}])
+        qwiic_kit.step(kit, device, True)
+        for metric in ("temperature", "accel_z", "moves", "button_presses", "uptime_s"):
+            self.assertIn(metric, device.readings[1])
+
+    def test_skips_a_reading_when_a_module_stops_answering(self):
+        bus, kit = full()
+        bus.unplugged = True
+        device = Device()
+        qwiic_kit.step(kit, device, True)
+        self.assertEqual(device.readings, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
