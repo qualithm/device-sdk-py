@@ -363,6 +363,7 @@ Every error subclasses `QualithmDeviceError`:
 | `RenewError`           | renewal fails; kept in `device.renew_error`, never raised by `connect`      |
 | `GatewayError`         | no broker is known, the session is refused, or the device is offline        |
 | `GatewayRefusedError`  | a `GatewayError` for a refusal (code 5); a reconnect keeps it in `refusal`  |
+| `LowMemoryError`       | an ESP32 hasn't enough free memory for TLS: make the program use less       |
 | `TopicError`           | a topic, command payload or reading breaks the grammar                      |
 | `PayloadTooLargeError` | a payload exceeds the ceiling the gateway advertised                        |
 | `TooManyMetricsError`  | a reading carries more than 64 metrics, the most one event holds            |

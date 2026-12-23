@@ -236,6 +236,7 @@ def connect(  # noqa: PLR0913 -- the core connect()'s options, by keyword
         CredentialError: Nothing is stored and there's no claim code, or the stored credential
             is malformed or expired (claim the device again).
         ClaimError: The claim failed.
+        LowMemoryError: The board hasn't enough free memory for TLS.
         GatewayError: No broker is known, the gateway refused the session, or the manifest
             publish failed.
     """
@@ -311,6 +312,7 @@ def start(  # noqa: PLR0913 -- connect()'s options, by keyword
         WifiError: The board couldn't join the network or set its clock.
         CredentialError: Nothing is stored and the setup file has no claim code.
         ClaimError: The claim failed.
+        LowMemoryError: The board hasn't enough free memory for TLS.
         GatewayError: The gateway refused the session.
     """
     if light is not None:

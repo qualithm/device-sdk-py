@@ -4,7 +4,14 @@ import binascii
 import json
 
 from qualithm_device._credential import CERT, TOKEN, Credential, parse_api_url, parse_broker
-from qualithm_device._errors import ClaimError, CredentialError, EnrollError, RenewError
+from qualithm_device._errors import (
+    ClaimError,
+    CredentialError,
+    EnrollError,
+    LowMemoryError,
+    RenewError,
+    ShortOfMemoryError,
+)
 from qualithm_device._time import format_iso
 
 TYPE_CHECKING = False
@@ -48,6 +55,9 @@ def _post(  # noqa: PLR0913, PLR0917 -- the request's parts, and how to report a
     try:
         status, raw = transport.request("POST", url, sent, payload)
     except OSError as err:
+        # A renewal's callers keep the credential they have and try again later.
+        if isinstance(err, ShortOfMemoryError) and error is not RenewError:
+            raise LowMemoryError(str(err)) from err
         raise error(f"failed to reach the provisioning endpoint: {err}") from err
     try:
         envelope = json.loads(raw.decode()) if raw else None
@@ -94,6 +104,7 @@ def claim(  # noqa: PLR0913 -- the request's fields, plus the injected transport
 
     Raises:
         ClaimError: The endpoint was unreachable or rejected the code.
+        LowMemoryError: The board hasn't enough free memory for TLS.
     """
     body: dict[str, object] = {"code": code}
     if name is not None:
@@ -154,6 +165,7 @@ def enroll_certificate(  # noqa: PLR0913 -- the request, plus the injected trans
 
     Raises:
         EnrollError: The credential has no token, or the endpoint was unreachable or refused.
+        LowMemoryError: The board hasn't enough free memory for TLS.
     """
     if credential.kind != TOKEN or not credential.token:
         raise EnrollError("a token credential is required to enroll for a certificate")
