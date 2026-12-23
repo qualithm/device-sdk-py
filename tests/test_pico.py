@@ -494,6 +494,18 @@ class ConnectTest(PicoCase):
         # Claimed once; the retries reconnect with the stored credential.
         self.assertEqual(len(simple.MQTTClient.instances), 3)
 
+    def test_stops_when_its_device_was_deleted(self):
+        fake_socket.response = http(200, json.dumps(wire("claim")["cases"][1]["body"]).encode())
+        store = pico.FlashStore(STORE_PATH)
+        pico.connect(URL, store=store, claim_code="qm_clm_x.y").close()
+        simple.MQTTClient.refuse = 5
+        fake_socket.response = http(401, b'{"message": "device credentials are invalid"}')
+
+        with self.assertRaises(CredentialError):
+            pico.connect(URL, store=store)
+
+        self.assertEqual(len(fake_time.slept), 1)
+
     def test_declares_the_system_sensors_with_their_units(self):
         fake_socket.response = http(200, json.dumps(wire("claim")["cases"][1]["body"]).encode())
         own = {
