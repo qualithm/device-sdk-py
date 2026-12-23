@@ -52,6 +52,7 @@ def start(
         WifiError: On a board, it couldn't join the network or set its clock.
         CredentialError: Nothing is stored and the setup file has no claim code.
         ClaimError: The claim failed.
+        LowMemoryError: The board hasn't enough free memory for TLS.
         GatewayError: The gateway refused the session.
     """
     if platform[0] == _PICO_PLATFORM:

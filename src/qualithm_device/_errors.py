@@ -80,6 +80,21 @@ class GatewayRefusedError(GatewayError):
     """The gateway refused the device: see `REFUSED_CAUSES` for why."""
 
 
+class ShortOfMemoryError(OSError):
+    """The board hadn't the memory for a TLS connection.
+
+    A transport raises it; the SDK turns it into a `LowMemoryError`. An `OSError`, so a device that
+    is already running retries it like any other dropped connection.
+    """
+
+
+class LowMemoryError(QualithmDeviceError):
+    """The board hasn't enough free memory for TLS, so it can't claim or connect.
+
+    Retrying doesn't help until the program uses less: import fewer modules, or keep less in memory.
+    """
+
+
 class TopicError(QualithmDeviceError):
     """A topic, capability key or command payload breaks the wire grammar."""
 

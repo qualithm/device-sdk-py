@@ -6,13 +6,25 @@ import esp32 as fake_esp32
 import fake_gc
 import fake_socket
 import fake_time
+import fake_tls
 import network
 import ntptime
-from device_fakes import wire
+from device_fakes import FakeCrypto, wire
 from pico_case import STORE_PATH, Esp32Case, http
 from umqtt import simple
 
-from qualithm_device import CredentialError, esp32, pico
+from qualithm_device import (
+    ClaimError,
+    Credential,
+    CredentialError,
+    GatewayError,
+    LowMemoryError,
+    RenewError,
+    ShortOfMemoryError,
+    esp32,
+    pico,
+    renew,
+)
 from qualithm_device._time import EPOCH_2000_OFFSET_S
 
 URL = "https://api.example.com"
@@ -237,6 +249,81 @@ class ConnectTest(Esp32Case):
             esp32.connect(URL, store=esp32.FlashStore(STORE_PATH), light=light)
 
         self.assertEqual(light.states, ["slow-pulse", "steady-red"])
+
+
+class LowMemoryTest(Esp32Case):
+    """How a TLS connection that fails for lack of memory surfaces."""
+
+    def _connect(self, claim_code=None):
+        return esp32.connect(URL, claim_code=claim_code, store=esp32.FlashStore(STORE_PATH))
+
+    def _claimed(self):
+        claim_response()
+        self._connect("qm_clm_x.y").close()
+
+    def test_names_memory_when_a_claim_or_a_connect_runs_out(self):
+        for errno in (12, 16, 116):
+            fake_esp32.idf_free = [30_000, 5_000]
+            fake_tls.handshake_error = OSError(errno)
+            with self.assertRaises(LowMemoryError) as caught:
+                self._connect("qm_clm_x.y")
+            self.assertEqual(
+                str(caught.exception),
+                "not enough memory for tls on this board: 35000 bytes free,"
+                " and it needs about 46080",
+            )
+
+        fake_tls.handshake_error = None
+        self._claimed()
+        fake_tls.handshake_error = OSError(16)
+        with self.assertRaises(LowMemoryError):
+            self._connect()
+        self.assertTrue(simple.MQTTClient.instances[-1].sock.closed)
+
+    def test_names_memory_when_the_socket_has_no_buffers(self):
+        fake_esp32.idf_free = [6_000]
+        fake_socket.unreachable = OSError(105)
+
+        with self.assertRaises(ShortOfMemoryError):
+            esp32.Transport().request("GET", URL, {}, None)
+        self.assertTrue(fake_socket.sockets[0].closed)
+
+    def test_keeps_the_error_when_memory_was_not_short_or_the_cause_is_another(self):
+        # EBUSY and a timeout with memory to spare, then a reset connection on a board that is short.
+        for errno, free in ((16, 46_080), (116, 46_080), (104, 6_000)):
+            fake_esp32.idf_free = [free]
+            fake_tls.handshake_error = OSError(errno)
+            with self.assertRaises(ClaimError) as caught:
+                self._connect("qm_clm_x.y")
+            self.assertIn("failed to reach the provisioning endpoint", str(caught.exception))
+
+        fake_tls.handshake_error = None
+        self._claimed()
+        fake_tls.handshake_error = OSError(104)
+        with self.assertRaises(GatewayError):
+            self._connect()
+
+    def test_keeps_the_error_on_a_board_with_no_esp_idf_heap(self):
+        module, path = sys.modules.pop("esp32"), sys.path[:]
+        sys.path[:] = []
+        try:
+            fake_tls.handshake_error = OSError(12)
+            with self.assertRaises(OSError) as caught:
+                pico.Transport().request("GET", URL, {}, None)
+        finally:
+            sys.modules["esp32"] = module
+            sys.path[:] = path
+        self.assertFalse(isinstance(caught.exception, ShortOfMemoryError))
+
+    def test_a_renewal_that_runs_out_is_a_renew_error(self):
+        self._claimed()
+        stored = esp32.FlashStore(STORE_PATH).load() or {}
+        fake_esp32.idf_free = [6_000]
+        fake_tls.handshake_error = OSError(16)
+
+        with self.assertRaises(RenewError) as caught:
+            renew(esp32.Transport(), FakeCrypto(), URL, Credential.from_dict(stored), 0)
+        self.assertIn("not enough memory for tls", str(caught.exception))
 
 
 class StartTest(Esp32Case):
