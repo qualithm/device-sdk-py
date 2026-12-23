@@ -18,7 +18,7 @@
       }
     },
     {
-      "description": "the broker the platform returns for the device's zone is kept",
+      "description": "the broker and API URL the platform returns for the device's zone are kept",
       "status": 200,
       "body": {
         "data": {
@@ -26,7 +26,8 @@
           "scopeId": "s",
           "teamId": "t",
           "secret": "qm_dsk_abc",
-          "broker": { "host": "gw.test-sg-sin-a.qualithm.com", "port": 8883 }
+          "broker": { "host": "gw.test-sg-sin-a.qualithm.com", "port": 8883 },
+          "apiUrl": "https://api.test-sg-sin-a.qualithm.com"
         }
       },
       "credential": {
@@ -35,7 +36,8 @@
         "scopeId": "s",
         "kind": "token",
         "token": "qm_dsk_abc",
-        "broker": { "host": "gw.test-sg-sin-a.qualithm.com", "port": 8883 }
+        "broker": { "host": "gw.test-sg-sin-a.qualithm.com", "port": 8883 },
+        "apiUrl": "https://api.test-sg-sin-a.qualithm.com"
       }
     },
     {

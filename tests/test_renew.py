@@ -13,6 +13,7 @@ class RenewTest(unittest.TestCase):
     def renewed(self, kind, named):
         """Renew the `kind` fixture, stored with OLD_API, when the response names `named`."""
         case = wire("renew")[kind]
+        case["body"]["data"].pop("apiUrl", None)
         if named is not None:
             case["body"]["data"]["apiUrl"] = named
         transport = FakeTransport(

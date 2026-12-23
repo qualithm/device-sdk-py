@@ -7,27 +7,31 @@
     "kind": "token",
     "token": "qm_dsk_abc",
     "issuedAt": "2026-01-01T00:00:00.000Z",
-    "broker": { "host": "gw.test-sg-sin-a.qualithm.com", "port": 8883 }
+    "broker": { "host": "gw.test-sg-sin-a.qualithm.com", "port": 8883 },
+    "apiUrl": "https://api.test-sg-sin-a.qualithm.com"
   },
   "authorization": "Basic ZDpxbV9kc2tfYWJj",
   "cases": [
     {
-      "description": "the broker comes from the enrollment response",
+      "description": "the broker and API URL come from the enrollment response",
       "status": 201,
       "body": {
         "data": {
           "certificatePem": "cert-pem",
           "caCertificatePem": "ca-pem",
-          "broker": { "host": "gw.sg-sin-a.qualithm.com", "port": 8883 }
+          "broker": { "host": "gw.sg-sin-a.qualithm.com", "port": 8883 },
+          "apiUrl": "https://api.sg-sin-a.qualithm.com"
         }
       },
-      "broker": { "host": "gw.sg-sin-a.qualithm.com", "port": 8883 }
+      "broker": { "host": "gw.sg-sin-a.qualithm.com", "port": 8883 },
+      "apiUrl": "https://api.sg-sin-a.qualithm.com"
     },
     {
-      "description": "the claimed broker stays when the response has none",
+      "description": "the claimed broker and API URL stay when the response has none",
       "status": 201,
       "body": { "data": { "certificatePem": "cert-pem", "caCertificatePem": "ca-pem" } },
-      "broker": { "host": "gw.test-sg-sin-a.qualithm.com", "port": 8883 }
+      "broker": { "host": "gw.test-sg-sin-a.qualithm.com", "port": 8883 },
+      "apiUrl": "https://api.test-sg-sin-a.qualithm.com"
     }
   ],
   "errors": [

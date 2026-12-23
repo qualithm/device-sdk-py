@@ -38,7 +38,8 @@
       "caCertificatePem": "ca-pem",
       "issuedAt": "2026-01-01T00:00:00.000Z",
       "expiresAt": "2026-01-31T00:00:00.000Z",
-      "broker": { "host": "gw.sg-sin-a.qualithm.com", "port": 8883 }
+      "broker": { "host": "gw.sg-sin-a.qualithm.com", "port": 8883 },
+      "apiUrl": "https://api.sg-sin-a.qualithm.com"
     },
     "status": 201,
     "body": {
@@ -46,6 +47,7 @@
       "message": "Certificate renewed",
       "data": {
         "broker": { "host": "gw.sg-sin-a.qualithm.com", "port": 8883 },
+        "apiUrl": "https://api.sg-sin-a.qualithm.com",
         "credential": { "id": "c2", "kind": "cert", "expiresAt": "2026-03-02T00:00:00.000Z" },
         "certificatePem": "new-cert",
         "caCertificatePem": "ca-pem"

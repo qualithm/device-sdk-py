@@ -8,46 +8,19 @@ ZONE_API = "https://api.sg-sin-a.qualithm.com"
 
 
 class ApiUrlTest(unittest.TestCase):
-    def test_keeps_an_https_origin_lowercased_without_a_default_port_or_trailing_slash(self):
-        for value, want in (
-            (ZONE_API, ZONE_API),
-            (ZONE_API + "/", ZONE_API),
-            ("https://api.example.com:8443", "https://api.example.com:8443"),
-            ("https://10.0.0.7:8443/", "https://10.0.0.7:8443"),
-            ("https://10.0.0.7:443/", "https://10.0.0.7"),
-            ("https://API-1.Example.com:08443", "https://api-1.example.com:8443"),
-            ("https://API.example.com:443", "https://api.example.com"),
-        ):
-            self.assertEqual(parse_api_url(value), want)
+    def test_reads_the_wire_cases(self):
+        cases = wire("api-url")
+        for case in cases["valid"]:
+            self.assertEqual(parse_api_url(case["value"]), case["apiUrl"])
+        for value in cases["invalid"]:
+            self.assertIsNone(parse_api_url(value))
 
-    def test_ignores_anything_but_an_https_origin(self):
+    def test_ignores_what_a_url_parser_would_repair(self):
         for value in (
-            None,
-            443,
-            {"host": "api.example.com"},
-            "",
-            "api.example.com",
-            "http://localhost:3000",
             "HTTPS://api.example.com",
-            "https://",
-            "https:///",
-            "https://:443",
             "https://api.example.com:",
-            "https://api.example.com:0",
-            "https://api.example.com:65536",
-            "https://api.example.com:443443",
-            "https://api.example.com:44a",
-            "https://api.example.com:443:1",
-            "https://user@api.example.com",
-            "https://user:secret@api.example.com",
-            "https://api.example.com/v1",
-            "https://api.example.com//",
-            "https://api.example.com?zone=a",
-            "https://api.example.com#zone",
-            "https://api example.com",
             "https://api.example.com\n",
             " https://api.example.com",
-            "https://[::1]",
             "https://api.exämple.com",
         ):
             self.assertIsNone(parse_api_url(value))
