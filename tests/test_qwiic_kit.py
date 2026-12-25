@@ -119,7 +119,7 @@ class QwiicKitTest(unittest.TestCase):
         bus.memory[STATUS] = b"\x03"
         self.assertTrue(button.clicked())
         self.assertFalse(button.clicked())
-        self.assertEqual(button.read(), {"button_presses": 1})
+        self.assertEqual(button.read(), {"button_presses": 1, "button_light": 0})
 
     def test_declares_only_the_modules_found(self):
         keys = [entry["key"] for entry in qwiic_kit.Kit(Bus(0x44)).capabilities()]
@@ -141,6 +141,22 @@ class QwiicKitTest(unittest.TestCase):
         device.handlers["message"]("blank")
         self.assertEqual(SSD1306_I2C.shown, [])
 
+    def test_a_command_is_reported_at_once(self):
+        _, kit = full()
+        device = Device()
+        kit.take_commands(device)
+        for on in (True, False):
+            device.handlers["button_light"](on)
+            qwiic_kit.step(kit, device, False)
+            self.assertEqual(
+                device.readings.pop(), {"button_presses": 0, "button_light": 1 if on else 0}
+            )
+        device.handlers["message"]("nice wave")
+        qwiic_kit.step(kit, device, False)
+        self.assertEqual(device.readings.pop(), {"message": 2})
+        qwiic_kit.step(kit, device, False)
+        self.assertEqual(device.readings, [])
+
     def test_a_command_survives_a_loose_cable(self):
         bus, kit = full()
         device = Device()
@@ -149,10 +165,14 @@ class QwiicKitTest(unittest.TestCase):
         device.handlers["button_light"](True)
         device.handlers["message"]("hello")
         self.assertFalse(0x19 in bus.memory)
-        # Plugged back in, the button takes up the light it was last asked for.
+        self.assertEqual(kit.events(), {})
+        # Plugged back in, each takes up what it was last asked for.
         bus.unplugged = []
         kit.events()
         self.assertEqual(bus.memory[0x19], b"\xff")
+        reading = kit.read()
+        self.assertEqual((reading["button_light"], reading["message"]), (1, 1))
+        self.assertEqual(SSD1306_I2C.shown, ["hello"])
 
     def test_sends_an_event_at_once_and_everything_when_due(self):
         bus, kit = full()
@@ -161,7 +181,7 @@ class QwiicKitTest(unittest.TestCase):
         self.assertEqual(device.readings, [])
         bus.memory[STATUS] = b"\x02"
         qwiic_kit.step(kit, device, False)
-        self.assertEqual(device.readings, [{"button_presses": 1}])
+        self.assertEqual(device.readings, [{"button_presses": 1, "button_light": 0}])
         qwiic_kit.step(kit, device, True)
         for metric in ("temperature", "accel_z", "moves", "button_presses", "uptime_s"):
             self.assertIn(metric, device.readings[1])
@@ -171,6 +191,7 @@ class QwiicKitTest(unittest.TestCase):
             (0x44, "temperature", "accel_z"),
             (0x18, "accel_z", "temperature"),
             (0x6F, "button_presses", "accel_z"),
+            (0x3C, "message", "accel_z"),
         ):
             bus, kit = full()
             device = Device()
