@@ -14,7 +14,7 @@ from qualithm_device import (
     connect,
 )
 from qualithm_device._backoff import REFUSED_FLOOR_MS
-from qualithm_device._device import READING_OVERHEAD_BYTES, _next_batch
+from qualithm_device._device import READING_OVERHEAD_BYTES, _batch_body, _batch_size
 from qualithm_device._time import format_iso
 
 URL = "https://api.example.com"
@@ -50,9 +50,16 @@ class GatewaySession(FakeSession):
         if self.gateway.clock() >= self.gateway.expiry[self.password]:
             self.fail = True
 
-    def publish(self, topic, payload):
+    def publish(self, topic, payload, msg_id=None):
         self.check()
-        super().publish(topic, payload)
+        if msg_id is not None:
+            if self.gateway.unanswered:
+                self.gateway.unanswered -= 1
+                self.named.append((msg_id, payload))
+                raise OSError("timed out")
+            if self.gateway.answers:
+                self.refusals.append(self.gateway.answers.pop(0))
+        super().publish(topic, payload, msg_id)
 
     def poll(self):
         self.check()
@@ -82,6 +89,10 @@ class Gateway(FakeTransport):
         self.refused_at = []
         #: Open sessions that take the manifest, then fail.
         self.flaky = False
+        #: How many of the next readings get no answer, on any session.
+        self.unanswered = 0
+        #: The (code, reason) the next readings are refused with, on any session.
+        self.answers = []
         #: What each API answers about a refused device's credential: a status, or an error.
         self.checks = {}
 
@@ -136,10 +147,10 @@ class Gateway(FakeTransport):
 class FlakySession(GatewaySession):
     """A session that takes the manifest and fails everything after it."""
 
-    def publish(self, topic, payload):
+    def publish(self, topic, payload, msg_id=None):
         if topic != "capabilities":
             raise OSError("link down")
-        super().publish(topic, payload)
+        super().publish(topic, payload, msg_id)
 
     def poll(self):
         raise OSError("link down")
@@ -420,8 +431,8 @@ class QuickStartTest(unittest.TestCase):
         self.assertEqual(self.device.credential.token, "qm_dsk_0")
 
 
-class OfflineTest(unittest.TestCase):
-    """A device that keeps its readings while the gateway is out of reach."""
+class OfflineCase(unittest.TestCase):
+    """Starts a device on a gateway a test takes away and brings back."""
 
     def setUp(self):
         self.clock = Clock(T0)
@@ -472,6 +483,24 @@ class OfflineTest(unittest.TestCase):
                 )
         return batches
 
+    def out_of_memory(self, failing, times):
+        """Make opened sessions run out of memory on their next `times` publishes to `failing`."""
+        left = [times]
+        publish = GatewaySession.publish
+
+        def fail(self, topic, payload, msg_id=None):
+            if topic == failing and left[0]:
+                left[0] -= 1
+                raise MemoryError
+            publish(self, topic, payload, msg_id)
+
+        GatewaySession.publish = fail
+        return publish
+
+
+class OfflineTest(OfflineCase):
+    """A device that keeps its readings while the gateway is out of reach."""
+
     def test_sends_offline_readings_as_batches_before_new_ones(self):
         self.device = self.started(buffer_bytes=20000)
         self.device.subscribe("command/#")
@@ -494,12 +523,11 @@ class OfflineTest(unittest.TestCase):
 
     def test_batches_hold_at_most_100_readings_and_2048_bytes(self):
         small = [b"{}"] * 150
-        self.assertEqual(_next_batch(small, None)[0], 100)
+        self.assertEqual(_batch_size(small, None), 100)
         large = [b"x" * 500] * 10
-        count, body = _next_batch(large, None)
-        self.assertEqual(count, 4)
-        self.assertTrue(len(body) <= 2048)
-        self.assertEqual(_next_batch(large, 1100)[0], 2)
+        self.assertEqual(_batch_size(large, None), 4)
+        self.assertTrue(len(_batch_body(large, 4)) <= 2048)
+        self.assertEqual(_batch_size(large, 1100), 2)
 
     def test_polling_sends_the_buffer_too(self):
         self.go_offline()
@@ -507,7 +535,8 @@ class OfflineTest(unittest.TestCase):
         self.assertEqual(self.device.poll(), [])
         self.come_back()
         self.device.poll()
-        self.assertEqual(self.sent(), [[0, 1, 2]])
+        # The first was being sent when the link failed, so it goes again on its own.
+        self.assertEqual(self.sent(), [[0], [1, 2]])
 
     def test_a_full_buffer_drops_the_oldest_readings(self):
         size = len(json.dumps({"ts": 10, "metrics": {"temperature": 10}}))
@@ -518,7 +547,8 @@ class OfflineTest(unittest.TestCase):
         self.assertTrue(self.device._buffered <= size * 5)
         self.come_back()
         self.device.poll()
-        self.assertEqual(self.sent(), [[25, 26, 27, 28, 29]])
+        # The first may have been stored when the link failed, so it keeps its place.
+        self.assertEqual(self.sent(), [[10], [26, 27, 28, 29]])
 
     def test_a_reading_larger_than_the_buffer_leaves_the_rest(self):
         self.device = self.started(buffer_bytes=100)
@@ -539,7 +569,7 @@ class OfflineTest(unittest.TestCase):
         self.gateway.flaky = False
         self.clock.seconds += 60
         self.read(1, start=4)
-        self.assertEqual(self.sent(), [[0, 1, 2, 3], [4]])
+        self.assertEqual(self.sent(), [[0], [1, 2, 3], [4]])
 
     def test_tries_once_per_call_and_only_when_the_backoff_is_due(self):
         self.go_offline()
@@ -583,20 +613,6 @@ class OfflineTest(unittest.TestCase):
         self.device.poll()
         self.assertEqual(len(self.gateway.sessions), 3)
         self.assertEqual(self.device._failures, 0)
-
-    def out_of_memory(self, failing, times):
-        """Make opened sessions run out of memory on their next `times` publishes to `failing`."""
-        left = [times]
-        publish = GatewaySession.publish
-
-        def fail(self, topic, payload):
-            if topic == failing and left[0]:
-                left[0] -= 1
-                raise MemoryError
-            publish(self, topic, payload)
-
-        GatewaySession.publish = fail
-        return publish
 
     def test_running_out_of_memory_drops_the_oldest_half_and_tries_again(self):
         for topic in ("telemetry", "capabilities"):
@@ -679,7 +695,7 @@ class OfflineTest(unittest.TestCase):
         self.clock.seconds += REFUSED_FLOOR_MS // 1000 + 1
         self.read(1, start=2)
         self.assertIsNone(self.device.refusal)
-        self.assertEqual(self.sent(), [[0, 1], [2]])
+        self.assertEqual(self.sent(), [[0], [1], [2]])
 
     def test_other_publishes_and_subscribes_say_the_device_is_offline(self):
         self.go_offline()
@@ -728,6 +744,374 @@ class OfflineTest(unittest.TestCase):
         self.clock.seconds += 86400
         with self.assertRaises(CredentialError):
             self.read(1)
+
+
+MONTH_USED = (0x97, "team's monthly events used")
+
+
+class RefusedReadingTest(OfflineCase):
+    """What a device does with readings the gateway answers with a failure."""
+
+    def ids(self):
+        """The `msg-id` and values of every reading publish, over all sessions."""
+        found = []
+        for session in self.gateway.sessions:
+            for msg_id, payload in session.named:
+                body = json.loads(payload.decode())
+                values = [r["metrics"]["temperature"] for r in body.get("readings", [body])]
+                found.append((msg_id, values))
+        return found
+
+    def refused(self):
+        """The code and reason of the last refusal the device keeps."""
+        refusal = self.device.reading_refusal
+        return None if refusal is None else (refusal.code, refusal.reason)
+
+    def test_names_every_reading_apart(self):
+        self.read(3)
+
+        ids = [msg_id for msg_id, _ in self.ids()]
+        self.assertEqual(len(set(ids)), 3)
+
+    def test_a_batch_sent_again_keeps_its_id(self):
+        self.go_offline()
+        self.device.poll()
+        self.read(3)
+        self.come_back()
+        self.gateway.unanswered = 1
+        self.device.poll()
+        self.read(1, start=3)
+        self.clock.seconds += 60
+        self.device.poll()
+
+        (first, values), (second, again), (rest, newer) = self.ids()
+        self.assertEqual((first, values), (second, again))
+        self.assertEqual(values, [0, 1, 2])
+        self.assertEqual(newer, [3])
+        self.assertNotEqual(rest, first)
+
+    def test_a_reading_sent_again_on_a_fresh_session_keeps_its_id(self):
+        self.gateway.unanswered = 1
+        self.read(1)
+
+        (first, _), (second, _) = self.ids()
+        self.assertEqual(first, second)
+        self.assertEqual(self.sent(), [[0]])
+
+    def test_a_reading_kept_after_no_answer_keeps_its_id(self):
+        self.gateway.unanswered = 1
+        self.gateway.refusals = 1
+        self.read(2)
+        self.clock.seconds += 60
+        self.device.poll()
+
+        ids = self.ids()
+        self.assertEqual([values for _, values in ids], [[0], [0], [1]])
+        self.assertEqual(ids[0][0], ids[1][0])
+
+    def test_sends_a_reading_refused_for_now_again_after_a_wait(self):
+        for refusal in (
+            (0x83, "broker busy"),
+            (0x97, "quota exceeded"),
+            (0x97, "team's ingest rate exceeded"),
+            (0x97, ""),
+        ):
+            self.setUp()
+            session = self.gateway.sessions[-1]
+            session.refusals = [refusal]
+            self.read(2)
+            self.device.poll()
+            self.assertEqual(self.sent(), [])
+            self.assertEqual(self.refused(), refusal)
+            self.clock.seconds += 60
+            self.device.poll()
+
+            self.assertEqual(self.sent(), [[0], [1]])
+            ids = self.ids()
+            self.assertEqual(ids[0], ids[1])
+            self.assertIsNone(self.device.reading_refusal)
+            self.assertEqual(self.gateway.sessions, [session])
+
+    def test_waits_longer_each_time_it_is_refused(self):
+        session = self.gateway.sessions[-1]
+        session.refusals = [(0x83, "broker busy")] * 4
+        self.read(1)
+        for held in (1, 2, 3, 4):
+            self.assertEqual(self.device._held, held)
+            self.assertTrue(100 <= self.device._held_ms <= 1000 * 2 ** (held - 1))
+            self.device.poll()
+            self.assertEqual(len(session.named), held)
+            self.clock.seconds += 60
+            self.device.poll()
+
+        self.assertEqual(self.sent(), [[0]])
+        self.assertEqual(self.device._held, 0)
+
+    def test_drops_a_batch_refused_for_good_and_sends_the_rest(self):
+        self.go_offline()
+        self.device.poll()
+        for value in range(6):
+            self.device.publish_reading({"m%d" % i: value for i in range(40)}, ts_ms=value)
+        self.come_back()
+        self.gateway.answers = [(0x99, "invalid metric name")]
+        self.device.poll()
+
+        named = self.gateway.sessions[-1].named
+        self.assertTrue(len(named) > 1)
+        published = [
+            body for topic, body in self.gateway.sessions[-1].published if topic != "capabilities"
+        ]
+        self.assertEqual(published, [body for _, body in named[1:]])
+        self.assertEqual(self.device._buffer, [])
+
+    def test_drops_a_reading_refused_for_good(self):
+        session = self.gateway.sessions[-1]
+        session.refusals = [(0x99, "too many metrics")]
+        self.read(1)
+        self.assertEqual(self.refused(), (0x99, "too many metrics"))
+        self.read(1, start=1)
+
+        self.assertEqual(self.sent(), [[1]])
+        self.assertIsNone(self.device.reading_refusal)
+
+    def offline(self, count, buffer_bytes=8192):
+        """Keep `count` readings while offline, and bring the gateway back."""
+        self.device = self.started(buffer_bytes=buffer_bytes)
+        self.go_offline()
+        self.device.poll()
+        self.read(count)
+        self.come_back()
+
+    def test_a_batch_refused_for_now_keeps_its_id(self):
+        self.offline(3)
+        self.gateway.answers = [(0x97, "quota exceeded")]
+        self.device.poll()
+        self.read(1, start=3)
+        self.clock.seconds += 60
+        self.device.poll()
+
+        first, again, rest = self.ids()
+        self.assertEqual(first, again)
+        self.assertEqual((first[1], rest[1]), ([0, 1, 2], [3]))
+
+    def test_a_clock_set_back_does_not_hold_a_refused_reading(self):
+        self.gateway.sessions[-1].refusals = [(0x83, "broker busy")]
+        self.read(1)
+        self.clock.seconds -= 3600
+        self.device.poll()
+
+        self.assertEqual(self.sent(), [[0]])
+
+    def test_a_new_session_does_not_cut_a_wait_short(self):
+        self.gateway.sessions[-1].refusals = [(0x97, "quota exceeded")]
+        self.read(1)
+        self.device._held_ms = 20000
+        self.gateway.sessions[-1].fail = True
+        self.device.poll()
+        self.assertEqual(len(self.gateway.sessions), 2)
+        self.assertEqual(self.sent(), [])
+        self.clock.seconds += 21
+        self.device.poll()
+
+        self.assertEqual(self.sent(), [[0]])
+
+    def test_a_refusal_for_good_ends_the_wait_before_it(self):
+        self.gateway.sessions[-1].refusals = [(0x83, "broker busy"), (0x99, "too many metrics")]
+        self.read(1)
+        self.clock.seconds += 60
+        self.device.poll()
+
+        self.assertEqual((self.device._held, self.device._buffer), (0, []))
+
+    def one_reading(self):
+        """The buffer bytes that hold exactly one of `read`'s readings."""
+        size = len(json.dumps({"ts": 0, "metrics": {"temperature": 0}}))
+        return size + READING_OVERHEAD_BYTES
+
+    def test_sends_a_due_reading_before_a_full_buffer_would_drop_it(self):
+        self.device = self.started(buffer_bytes=self.one_reading())
+        self.gateway.sessions[-1].refusals = [(0x83, "broker busy")]
+        self.read(1)
+        self.clock.seconds += 60
+        self.read(1, start=1)
+
+        self.assertEqual(self.sent(), [[0], [1]])
+
+    def test_a_full_buffer_never_splits_a_batch_that_may_be_stored(self):
+        self.offline(3, buffer_bytes=self.one_reading() * 4)
+        self.gateway.unanswered = 1
+        self.device.poll()
+        self.read(3, start=3)
+        self.clock.seconds += 60
+        self.device.poll()
+
+        first, again, rest = self.ids()
+        self.assertEqual(first, again)
+        self.assertEqual((first[1], rest[1]), ([0, 1, 2], [5]))
+
+    def test_a_full_buffer_drops_the_whole_batch_when_nothing_follows_it(self):
+        self.offline(3, buffer_bytes=self.one_reading() * 3)
+        self.gateway.unanswered = 1
+        self.device.poll()
+        self.read(1, start=3)
+        self.clock.seconds += 60
+        self.device.poll()
+
+        self.assertEqual([values for _, values in self.ids()], [[0, 1, 2], [3]])
+        self.assertEqual(self.device._buffered, 0)
+
+    def test_a_full_buffer_drops_one_reading_of_a_batch_known_not_stored(self):
+        self.offline(3, buffer_bytes=self.one_reading() * 3)
+        self.gateway.answers = [(0x97, "quota exceeded")]
+        self.device.poll()
+        self.read(1, start=3)
+        self.clock.seconds += 60
+        self.device.poll()
+
+        first, rest = self.ids()
+        self.assertEqual((first[1], rest[1]), ([0, 1, 2], [1, 2, 3]))
+        self.assertNotEqual(first[0], rest[0])
+
+    def test_a_busy_gateway_may_have_stored_a_batch(self):
+        self.offline(3, buffer_bytes=self.one_reading() * 3)
+        self.gateway.answers = [(0x83, "broker busy")]
+        self.device.poll()
+        self.read(1, start=3)
+        self.clock.seconds += 60
+        self.device.poll()
+
+        self.assertEqual([values for _, values in self.ids()], [[0, 1, 2], [3]])
+
+    def test_running_out_of_memory_keeps_the_newer_half_of_one_batch(self):
+        self.offline(20)
+        publish = self.out_of_memory("telemetry", 1)
+        try:
+            self.device.poll()
+            self.clock.seconds += 60
+            self.device.poll()
+        finally:
+            GatewaySession.publish = publish
+
+        self.assertEqual(self.sent(), [list(range(10, 20))])
+
+    def test_backs_off_when_closing_runs_out_of_memory_too(self):
+        session = self.gateway.sessions[-1]
+        session.refusals = [(0x83, "broker busy")]
+        self.read(4)
+        self.clock.seconds += 60
+
+        def fail():
+            raise MemoryError
+
+        session.close = fail
+        publish = self.out_of_memory("telemetry", 1)
+        try:
+            self.assertEqual(self.device.poll(), [])
+        finally:
+            GatewaySession.publish = publish
+
+        self.assertEqual((self.device._failures, len(self.device._buffer)), (1, 2))
+
+    def test_an_unanswered_reading_too_large_to_keep_is_dropped(self):
+        self.device = self.started(buffer_bytes=self.one_reading())
+        self.gateway.sessions[-1].refusals = [(0x83, "broker busy")]
+        self.device.publish_reading({"a_longer_metric_name": 1}, ts_ms=0)
+        self.assertEqual((self.device._buffer, self.device._batch), ([], None))
+        self.read(1)
+
+        self.assertEqual(self.sent(), [[0]])
+
+    def test_running_out_of_memory_on_a_live_session_keeps_commands_and_recovers(self):
+        handled = []
+        self.device.on_command("power", handled.append)
+        session = self.gateway.sessions[-1]
+        session.refusals = [(0x83, "broker busy")]
+        self.read(4)
+        session.inbound = [("command/power", b'{"value": true}')]
+        self.clock.seconds += 60
+        publish = self.out_of_memory("telemetry", 1)
+        try:
+            self.assertEqual(self.device.poll(), [])
+            self.assertEqual(handled, [True])
+            self.assertTrue(session.closed)
+            self.clock.seconds += 60
+            self.device.poll()
+        finally:
+            GatewaySession.publish = publish
+
+        self.assertEqual(self.sent(), [[2, 3]])
+
+    def test_running_out_of_memory_on_a_new_reading_drops_the_session(self):
+        session = self.gateway.sessions[-1]
+        publish = self.out_of_memory("telemetry", 1)
+        try:
+            with self.assertRaises(MemoryError):
+                self.read(1)
+            self.assertTrue(session.closed)
+            self.clock.seconds += 60
+            self.read(1, start=1)
+        finally:
+            GatewaySession.publish = publish
+
+        self.assertEqual(self.sent(), [[1]])
+
+    def test_clears_the_buffer_once_the_month_is_used(self):
+        self.go_offline()
+        self.device.poll()
+        for value in range(6):
+            self.device.publish_reading({"m%d" % i: value for i in range(40)}, ts_ms=value)
+        self.come_back()
+        self.gateway.answers = [MONTH_USED]
+        self.device.poll()
+
+        self.assertEqual(len(self.gateway.sessions[-1].named), 1)
+        self.assertEqual((self.device._buffer, self.device._buffered), ([], 0))
+        self.assertIn("monthly events used", str(self.device.reading_refusal))
+
+    def test_drops_a_reading_once_the_month_is_used(self):
+        session = self.gateway.sessions[-1]
+        session.refusals = [MONTH_USED]
+        self.read(1)
+        self.assertEqual(self.device._buffer, [])
+        self.read(1, start=1)
+
+        self.assertEqual(self.sent(), [[1]])
+
+    def test_a_link_that_fails_while_sending_again_reconnects(self):
+        session = self.gateway.sessions[-1]
+        session.refusals = [(0x83, "broker busy")]
+        self.read(1)
+        self.clock.seconds += 60
+        self.gateway.unanswered = 1
+        self.device.poll()
+        self.assertTrue(session.closed)
+        self.device.poll()
+
+        self.assertEqual(self.sent(), [[0]])
+        self.assertEqual(len({self.ids()[i][0] for i in range(3)}), 1)
+
+    def test_cuts_a_batch_again_for_a_gateway_with_a_lower_ceiling(self):
+        self.go_offline()
+        self.device.poll()
+        self.read(4)
+        self.come_back()
+        self.gateway.unanswered = 1
+        self.device.poll()
+        self.gateway.max_packet_size = 170
+        self.clock.seconds += 60
+        self.device.poll()
+
+        self.assertEqual(self.sent(), [[0, 1, 2], [3]])
+
+    def test_without_a_buffer_a_reading_refused_for_now_raises(self):
+        self.device = self.started(buffer_bytes=0)
+        self.gateway.sessions[-1].refusals = [(0x83, "broker busy"), (0x99, "too many metrics")]
+        with self.assertRaises(GatewayError) as caught:
+            self.read(1)
+        self.assertIn("broker busy", str(caught.exception))
+        self.read(1)
+        self.assertEqual(self.refused(), (0x99, "too many metrics"))
+        self.assertEqual(self.sent(), [])
 
 
 class RefusedDeviceTest(unittest.TestCase):
