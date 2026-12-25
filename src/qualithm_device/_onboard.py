@@ -125,7 +125,7 @@ def connect_until_accepted(
     sleep_ms: "Callable[[int], None]",
     refused: "Callable[[], None]",
 ) -> "Device":
-    """Connect, retrying each gateway refusal (code 5) after `refused_delay` until one is accepted.
+    """Connect, retrying each gateway refusal after `refused_delay` until one is accepted.
 
     A board that starts while its team is at its connected-device limit connects once a slot
     frees, instead of staying offline until someone restarts it. One whose device was deleted never

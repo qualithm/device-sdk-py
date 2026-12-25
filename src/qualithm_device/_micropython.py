@@ -11,21 +11,10 @@ import socket
 import time
 
 import tls
-from umqtt.simple import MQTTClient, MQTTException
 
-from qualithm_device._errors import (
-    REFUSED_CAUSES,
-    CredentialError,
-    GatewayUnavailableError,
-    SessionRefusedError,
-    ShortOfMemoryError,
-)
+from qualithm_device._errors import CredentialError, ShortOfMemoryError
+from qualithm_device._mqtt import Session, read_exact
 from qualithm_device._roots import ROOTS
-
-#: The MQTT 3.1.1 CONNACK return code for server unavailable, which a moved gateway sends.
-CONNACK_SERVER_UNAVAILABLE = 3
-#: The MQTT 3.1.1 CONNACK return code for not authorized.
-CONNACK_NOT_AUTHORIZED = 5
 
 #: How too little memory surfaces in a TLS connection: ENOMEM; EBUSY, which is also how
 #: MicroPython reports mbedTLS's MBEDTLS_ERR_MPI_ALLOC_FAILED; lwIP's ENOBUFS; and ETIMEDOUT, when
@@ -73,16 +62,6 @@ def _split_url(url: str) -> "tuple[str, int, str]":
         raise OSError(f"invalid port in {url}") from None
 
 
-def _read_exact(stream: "Stream", size: int) -> bytes:
-    data = b""
-    while len(data) < size:
-        chunk = stream.read(size - len(data))
-        if not chunk:
-            raise OSError("the connection closed mid-response")
-        data += chunk
-    return data
-
-
 def _read_chunked(stream: "Stream") -> bytes:
     body = b""
     while True:
@@ -91,7 +70,7 @@ def _read_chunked(stream: "Stream") -> bytes:
             while stream.readline() not in (b"", b"\r\n"):
                 pass
             return body
-        body += _read_exact(stream, size)
+        body += read_exact(stream, size)
         stream.readline()
 
 
@@ -124,79 +103,8 @@ def _read_response(stream: "Stream") -> "tuple[int, bytes]":
     if chunked:
         return status, _read_chunked(stream)
     if length is not None:
-        return status, _read_exact(stream, length)
+        return status, read_exact(stream, length)
     return status, _read_to_end(stream)
-
-
-class Session:
-    """An MQTT 3.1.1 session over `umqtt.simple`. Made by `Transport.open`.
-
-    Attributes:
-        max_packet_size: Always None: an MQTT 3.1.1 CONNACK doesn't carry the gateway's ceiling.
-    """
-
-    def __init__(self, client: MQTTClient, keepalive_s: int, now: "Callable[[], float]") -> None:
-        """Take over a connected client; use `Transport.open` rather than calling this."""
-        self.max_packet_size: int | None = None
-        self._client = client
-        self._keepalive_s = keepalive_s
-        self._now = now
-        self._last_sent = now()
-        self._inbound: list[tuple[str, bytes]] = []
-        client.set_callback(self._deliver)
-
-    def _deliver(self, topic: bytes, payload: bytes) -> None:
-        self._inbound.append((topic.decode(), bytes(payload)))
-
-    def publish(self, topic: str, payload: bytes) -> None:
-        """Publish at QoS 0.
-
-        Args:
-            topic: The device-relative topic.
-            payload: The message body.
-
-        Raises:
-            OSError: The connection failed.
-        """
-        _mqtt(self._client.publish, topic, payload)
-        self._last_sent = self._now()
-
-    def subscribe(self, topic_filter: str) -> None:
-        """Subscribe at QoS 0 and wait for the gateway's acknowledgement.
-
-        Args:
-            topic_filter: The device-relative filter.
-
-        Raises:
-            OSError: The connection failed, or the gateway refused the subscription.
-        """
-        _mqtt(self._client.subscribe, topic_filter)
-        self._last_sent = self._now()
-
-    def poll(self) -> "list[tuple[str, bytes]]":
-        """Ping when the keep-alive is half spent, then read every message waiting.
-
-        Returns:
-            The (topic, payload) pairs received since the last poll.
-
-        Raises:
-            OSError: The connection dropped.
-        """
-        if self._keepalive_s and self._now() - self._last_sent >= self._keepalive_s / 2:
-            _mqtt(self._client.ping)
-            self._last_sent = self._now()
-        while _mqtt(self._client.check_msg) is not None:
-            pass
-        messages = self._inbound
-        self._inbound = []
-        return messages
-
-    def close(self) -> None:
-        """Disconnect; a connection that already dropped is closed all the same."""
-        try:  # noqa: SIM105 -- MicroPython has no contextlib
-            self._client.disconnect()
-        except OSError:
-            pass
 
 
 def _short_of_memory(err: OSError) -> "ShortOfMemoryError | None":
@@ -220,36 +128,6 @@ def _short_of_memory(err: OSError) -> "ShortOfMemoryError | None":
     )
 
 
-def _mqtt(call: "Callable[..., object]", *args: object) -> object:
-    """Run a umqtt call, raising its protocol failures as the OSError the core expects."""
-    try:
-        return call(*args)
-    except MQTTException as err:
-        if err.args and err.args[0] == CONNACK_SERVER_UNAVAILABLE:
-            raise GatewayUnavailableError("the gateway is unavailable (code 3)") from err
-        if err.args and err.args[0] == CONNACK_NOT_AUTHORIZED:
-            raise SessionRefusedError(
-                f"the gateway refused the device (code 5) because {REFUSED_CAUSES}"
-            ) from err
-        raise OSError(f"the gateway refused the request (code {err.args[0]})") from err
-    except ValueError as err:
-        # MicroPython raises a certificate that doesn't verify as a ValueError.
-        raise OSError(f"couldn't verify the gateway: {err}") from err
-    except (AssertionError, IndexError) as err:
-        raise OSError("the gateway sent a malformed packet") from err
-
-
-def _close_socket(client: MQTTClient) -> None:
-    """Close the socket a failed connect left open, so a retry has its memory."""
-    sock = getattr(client, "sock", None)
-    if sock is None:
-        return
-    try:  # noqa: SIM105 -- MicroPython has no contextlib
-        sock.close()
-    except OSError:
-        pass
-
-
 class Transport:
     """HTTPS and MQTT over the board's TLS, verifying every certificate."""
 
@@ -271,6 +149,32 @@ class Transport:
         self._timeout_s = timeout_s
         self._now = time.time if now is None else now
 
+    def _dial(
+        self, host: str, port: int, key_pem: "str | None", cert_pem: "str | None"
+    ) -> "tuple[socket.socket, Stream]":
+        """Open a socket and TLS over it, verifying the server's certificate."""
+        family, kind, proto, _, address = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)[0]
+        raw = socket.socket(family, kind, proto)
+        try:
+            raw.settimeout(self._timeout_s)
+            raw.connect(address)
+            context = _context(self._cadata, key_pem, cert_pem)
+            try:
+                return raw, context.wrap_socket(raw, server_hostname=host)
+            except ValueError as err:
+                # MicroPython raises a certificate that doesn't verify as a ValueError.
+                raise OSError(f"couldn't verify {host}: {err}") from err
+        except OSError as err:
+            raw.close()
+            short = _short_of_memory(err)
+            if short is not None:
+                raise short from err
+            raise
+        except ValueError:
+            # The device's own key or certificate, or the roots, can't be read.
+            raw.close()
+            raise
+
     def request(
         self, method: str, url: str, headers: "dict[str, str]", body: "bytes | None"
     ) -> "tuple[int, bytes]":
@@ -291,22 +195,7 @@ class Transport:
                 verify, or the response is malformed.
         """
         host, port, path = _split_url(url)
-        family, kind, proto, _, address = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)[0]
-        raw = socket.socket(family, kind, proto)
-        try:
-            raw.settimeout(self._timeout_s)
-            raw.connect(address)
-            stream = _context(self._cadata, None, None).wrap_socket(raw, server_hostname=host)
-        except OSError as err:
-            raw.close()
-            short = _short_of_memory(err)
-            if short is not None:
-                raise short from err
-            raise
-        except ValueError as err:
-            # MicroPython raises a certificate that doesn't verify as a ValueError.
-            raw.close()
-            raise OSError(f"couldn't verify {host}: {err}") from err
+        _, stream = self._dial(host, port, None, None)
         try:
             head = "%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n" % (method, path, host)
             for name, value in headers.items():
@@ -333,7 +222,7 @@ class Transport:
         cert_pem: "str | None",
         keepalive_s: int,
     ) -> Session:
-        """Open an MQTT 3.1.1 session over verified TLS.
+        """Open an MQTT 5.0 session over verified TLS.
 
         Args:
             host: The gateway host.
@@ -353,24 +242,17 @@ class Transport:
             OSError: The gateway is unreachable, its certificate doesn't verify, or it refused
                 the connection.
         """
-        client = MQTTClient(
-            client_id,
-            host,
-            port=port,
-            user=username,
-            password=password,
-            keepalive=keepalive_s,
-            ssl=_context(self._cadata, key_pem, cert_pem),
-        )
+        sock, stream = self._dial(host, port, key_pem, cert_pem)
+        session = Session(stream, sock, self._timeout_s, keepalive_s, self._now)
         try:
-            _mqtt(client.connect, True, self._timeout_s)
+            session.connect(client_id, username, password)
         except OSError as err:
-            _close_socket(client)
+            session.abandon()
             short = _short_of_memory(err)
             if short is not None:
                 raise short from err
             raise
-        return Session(client, keepalive_s, self._now)
+        return session
 
 
 class FlashStore:

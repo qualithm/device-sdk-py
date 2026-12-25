@@ -68,7 +68,7 @@ class Gateway(FakeTransport):
         self.renews = renews
         self.expiry = {"qm_dsk_0": T0 + LIFETIME_S}
         self.refusals = 0
-        #: Sessions to refuse (code 5) before accepting one, as a team at its device limit sees.
+        #: Sessions to refuse before accepting one, as a team at its device limit sees.
         self.limit_refusals = 0
         #: The gateway a renewal names, if any.
         self.moved_to = ""
@@ -120,12 +120,12 @@ class Gateway(FakeTransport):
             raise OSError("connection refused")
         if self.limit_refusals:
             self.limit_refusals -= 1
-            raise SessionRefusedError("the gateway refused the device (code 5)")
+            raise SessionRefusedError("the gateway refused the device (code 0x87)")
         if host in self.unavailable_hosts:
             self.refused_at.append(self.clock())
             raise GatewayUnavailableError("the gateway is unavailable (code 3)")
         if self.clock() >= self.expiry[password]:
-            raise OSError("the gateway refused the request (code 5)")
+            raise OSError("the gateway refused the session (code 0x80)")
         self.opened.append({"host": host, "password": password})
         session = (FlakySession if self.flaky else GatewaySession)(self, password)
         session.max_packet_size = self.max_packet_size
@@ -271,7 +271,7 @@ class QuickStartTest(unittest.TestCase):
         self.assertEqual(len(self.slept), 2)
         self.assertTrue(all(ms >= REFUSED_FLOOR_MS for ms in self.slept))
         self.assertTrue(all(isinstance(refusal, GatewayRefusedError) for refusal in seen))
-        self.assertIn("code 5", str(seen[0]))
+        self.assertIn("code 0x87", str(seen[0]))
         self.assertIsNone(self.device.refusal)
         self.assertEqual(len(self.gateway.sessions), 2)
 
@@ -731,7 +731,7 @@ class OfflineTest(unittest.TestCase):
 
 
 class RefusedDeviceTest(unittest.TestCase):
-    """What a running device does while the gateway refuses it (code 5)."""
+    """What a running device does while the gateway refuses it."""
 
     def setUp(self):
         self.clock = Clock(T0)

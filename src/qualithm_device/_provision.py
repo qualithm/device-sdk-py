@@ -215,7 +215,7 @@ def credential_refused(
 ) -> bool:
     """Whether the platform says a token credential will never work again.
 
-    The gateway's refusal (code 5) doesn't say: a deleted device gets the same one as a device that
+    The gateway's refusal doesn't say: a deleted device gets the same one as a device that
     is parked or over its team's plan limit. This asks the platform, and changes nothing there.
 
     Args:

@@ -303,7 +303,7 @@ def connect(  # noqa: PLR0913 -- the core connect()'s options, by keyword
             It pulses while connecting, plays Q once after a claim, then stays steady, and shows
             attention when the connect fails or while it waits after a refusal.
 
-    A gateway refusal (code 5) is retried after `refused_delay` until the gateway accepts the
+    A gateway refusal is retried after `refused_delay` until the gateway accepts the
     board, so a board that starts while its team is at its connected-device limit connects once a
     slot frees. A board whose device was deleted stops with a `CredentialError` instead.
 

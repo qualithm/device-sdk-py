@@ -104,7 +104,7 @@ The board's LED shows where it is:
 | Fast flash, twice a second           | Needs attention: read the error on the REPL |
 | Off                                  | Not running, or unpowered                   |
 
-A board the gateway refuses (code 5) flashes for attention, waits at least a minute, then pulses
+A board the gateway refuses flashes for attention, waits at least a minute, then pulses
 and tries again until the gateway accepts it: check Usage in the app for the team's
 connected-device limit or a parked device. When its device was deleted, or its credential revoked,
 the board stops with a `CredentialError` after a few minutes. Delete the device in the app if it's
@@ -367,7 +367,7 @@ Every error subclasses `QualithmDeviceError`:
 | `EnrollError`          | certificate enrollment fails                                                |
 | `RenewError`           | renewal fails; kept in `device.renew_error`, never raised by `connect`      |
 | `GatewayError`         | no broker is known, the session is refused, or the device is offline        |
-| `GatewayRefusedError`  | a `GatewayError` for a refusal (code 5); a reconnect keeps it in `refusal`  |
+| `GatewayRefusedError`  | a `GatewayError` for a refusal, saying why; a reconnect keeps it in `refusal`  |
 | `LowMemoryError`       | an ESP32 hasn't enough free memory for TLS: make the program use less       |
 | `TopicError`           | a topic, command payload or reading breaks the grammar                      |
 | `PayloadTooLargeError` | a payload exceeds the ceiling the gateway advertised                        |
