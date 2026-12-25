@@ -3,6 +3,7 @@
 import unittest
 
 import esp32 as fake_esp32
+import fake_gateway
 import fake_gc
 import fake_socket
 import fake_time
@@ -10,7 +11,6 @@ import fake_tls
 import machine
 import network
 import ntptime
-from umqtt import simple
 
 from qualithm_device import _micropython, esp32, pico
 
@@ -27,7 +27,7 @@ class NetCase(unittest.TestCase):
     """Resets the network fakes and patches the shared transport's sockets, TLS and clock."""
 
     def setUp(self):
-        for fake in (fake_gc, fake_socket, fake_time, fake_tls, simple):
+        for fake in (fake_gc, fake_socket, fake_time, fake_tls, fake_gateway):
             fake.reset()
         self._net = (_micropython.socket, _micropython.time, _micropython.tls, _micropython.gc)
         _micropython.socket = fake_socket
