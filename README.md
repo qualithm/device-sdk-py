@@ -8,6 +8,17 @@ Device SDK for MicroPython and Python devices connecting to Qualithm. One `conne
 the device once, stores its credential, renews it before it expires, opens its gateway session, and
 declares what the device can do.
 
+<!-- hub:about:start -->
+
+[Qualithm](https://qualithm.com) connects what you build, secures it and keeps it running, from
+prototype to production. To build with it, start from the [docs](https://docs.qualithm.com).
+
+<!-- hub:about:end -->
+
+<!-- hub:claims:start -->
+
+<!-- hub:claims:end -->
+
 ## Features
 
 - **Claim once.** The single-use claim code is exchanged on first boot; every later boot loads the
@@ -447,6 +458,20 @@ Python 3.11, as `requires-python` in `pyproject.toml` declares.
 
 MicroPython 1.29.0, the version CI pins for the Unix port, `mpy-cross` and the board stubs.
 
+## Support
+
+<!-- hub:support:start -->
+
+For help, email [support@qualithm.com](mailto:support@qualithm.com). Report a vulnerability
+privately, with
+[the report form](https://github.com/qualithm/device-sdk-py/security/advisories/new).
+
+<!-- hub:support:end -->
+
 ## License
 
 Apache-2.0
+
+<!-- hub:licence:start -->
+
+<!-- hub:licence:end -->
