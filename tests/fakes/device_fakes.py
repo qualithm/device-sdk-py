@@ -67,7 +67,7 @@ class FakeTransport:
         self.host_responses = {}
         self.refuse = False
         self.unavailable_hosts = set()
-        #: Hosts that refuse the device's session (code 5).
+        #: Hosts that refuse the device's session.
         self.refusing_hosts = set()
 
     def request(self, method, url, headers, body):
@@ -88,9 +88,9 @@ class FakeTransport:
             raise OSError("connection refused")
         if host in self.unavailable_hosts:
             self.opened.append({"host": host, "port": port, "refused": True})
-            raise GatewayUnavailableError("the gateway is unavailable (code 3)")
+            raise GatewayUnavailableError("another gateway serves the device (code 0x9d)")
         if host in self.refusing_hosts:
-            raise SessionRefusedError("the gateway refused the device (code 5)")
+            raise SessionRefusedError("the gateway refused the device (code 0x87)")
         self.opened.append(
             {
                 "host": host,

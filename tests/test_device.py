@@ -414,7 +414,7 @@ class MovedGatewayTest(unittest.TestCase):
         with self.assertRaises(GatewayError) as caught:
             connect(URL, transport, MemoryStore(stored), now=clock(JAN_2_2026))
         self.assertIsInstance(caught.exception, GatewayRefusedError)
-        self.assertIn("code 5", str(caught.exception))
+        self.assertIn("code 0x87", str(caught.exception))
         self.assertIn(HOME["host"], str(caught.exception))
 
     def test_reports_a_failure_at_the_new_gateway(self):

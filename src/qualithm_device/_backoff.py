@@ -46,7 +46,7 @@ def reconnect_delay(
 
 
 def refused_delay(attempt: int, random: "Callable[[], float] | None" = None) -> int:
-    """The wait before retrying after `attempt` consecutive refusals (MQTT 3.1.1 code 5).
+    """The wait before retrying after `attempt` consecutive refusals.
 
     At least `REFUSED_FLOOR_MS`, plus `reconnect_delay`'s jittered growth, at most
     `REFUSED_CAP_MS` in all.

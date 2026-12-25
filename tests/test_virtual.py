@@ -2,12 +2,12 @@ import json
 import os
 import sys
 
+import fake_gateway
 import fake_gc
 import fake_socket
 import fake_time
 from device_fakes import wire
 from pico_case import NetCase, http
-from umqtt import simple
 
 from qualithm_device import CredentialError, virtual
 
@@ -115,7 +115,7 @@ class ConnectTest(VirtualCase):
 
         self.assertEqual(claim_body(), {"code": "qm_clm_x.y", "virtual": True})
         self.assertEqual((self.store().load() or {})["token"], claimed["credential"]["token"])
-        client = simple.MQTTClient.instances[0]
+        client = fake_gateway.connections[0]
         topic, payload = client.published[0]
         self.assertEqual(topic, "capabilities")
         declared = json.loads(payload)["capabilities"]
@@ -183,7 +183,7 @@ class StartTest(VirtualCase):
         virtual.start(setup_path=SETUP_PATH, store=self.store())
 
         self.assertEqual(len(fake_socket.sockets), requests)
-        self.assertEqual(len(simple.MQTTClient.instances), 2)
+        self.assertEqual(len(fake_gateway.connections), 2)
 
     def test_fails_with_no_claim_code_and_nothing_stored(self):
         write_setup({"provisioningUrl": URL})

@@ -295,7 +295,7 @@ class Device:
     def _attempt(self) -> "Session | None":
         """Try once to open a new session; None when that failed, which starts the backoff.
 
-        A refusal (code 5) is kept in `refusal` and retried after `refused_delay`, so a board
+        A refusal is kept in `refusal` and retried after `refused_delay`, so a board
         comes back on its own once, for example, a connected-device slot frees.
 
         Raises:
@@ -757,7 +757,7 @@ def _gateway_error(broker: Broker, err: OSError) -> "GatewayError | LowMemoryErr
 
 
 def _refused_error(broker: Broker, err: SessionRefusedError) -> GatewayRefusedError:
-    """The error for a session the gateway at `broker` refused (code 5)."""
+    """The error for a session the gateway at `broker` refused."""
     return GatewayRefusedError(
         f"failed to connect to the gateway at {broker.host}:{broker.port}: {err}"
     )
@@ -798,7 +798,7 @@ def _renew_for_moved_gateway(  # noqa: PLR0913, PLR0917 -- what connect() holds,
 
 
 class RefusedCheck:
-    """Finds out whether a device the gateway keeps refusing (code 5) was deleted."""
+    """Finds out whether a device the gateway keeps refusing was deleted."""
 
     def __init__(self) -> None:
         """Start with no refusals."""
@@ -1024,7 +1024,7 @@ def connect(  # noqa: PLR0913, PLR0915 -- the hero API takes every option by key
     try:
         session = _open_session(transport, broker, credential, keepalive_s)
     except GatewayUnavailableError as err:
-        # How a gateway redirects an MQTT 3.1.1 client: renewal names where the device belongs.
+        # The device belongs on another gateway, which renewal names.
         renewed = _renew_for_moved_gateway(
             credential, transport, crypto, store, provisioning_url, clock(), claimed=claimed
         )

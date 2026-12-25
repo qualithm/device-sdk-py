@@ -228,7 +228,7 @@ def connect(  # noqa: PLR0913 -- the core connect()'s options, by keyword
             accepts the device again.
         light: A status light to show the connect's progress on, or None to leave the LEDs alone.
 
-    A gateway refusal (code 5) is retried after `refused_delay` until the gateway accepts the
+    A gateway refusal is retried after `refused_delay` until the gateway accepts the
     board, so a board that starts while its team is at its connected-device limit connects once a
     slot frees. A board whose device was deleted stops with a `CredentialError` instead.
 
