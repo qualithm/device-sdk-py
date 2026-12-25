@@ -14,6 +14,8 @@ refuse = None
 connack = b""
 #: The reason code of every SUBACK.
 suback = 0
+#: What follows the packet id in every PUBACK: nothing, or a reason code and its properties.
+puback = b""
 
 
 def packet(first, body):
@@ -43,6 +45,7 @@ class Connection:
         self.level = None
         self.published = []
         self.subscribed = []
+        self.msg_ids = []
         self.pings = 0
         self.disconnected = False
         #: Whether the next packets get no answer.
@@ -88,6 +91,17 @@ class Connection:
             assert body[2 + size] == 0, "a publish with properties"
             self.published.append((body[2 : 2 + size].decode(), body[3 + size :]))
             return b""
+        if first == 0x32:
+            size = int.from_bytes(body[:2], "big")
+            at = 2 + size
+            named = b"\x26\x00\x06msg-id"
+            length = body[at + 2]
+            assert body[at + 3 : at + 3 + len(named)] == named, "a publish at QoS 1 with no msg-id"
+            value = body[at + 3 + len(named) : at + 3 + length]
+            assert int.from_bytes(value[:2], "big") == len(value) - 2
+            self.msg_ids.append(value[2:].decode())
+            self.published.append((body[2:at].decode(), body[at + 3 + length :]))
+            return packet(0x40, body[at : at + 2] + puback)
         if first == 0x82:
             size = int.from_bytes(body[3:5], "big")
             assert body[2] == 0 and body[5 + size :] == b"\x00", "not one filter at QoS 0"
@@ -123,9 +137,10 @@ class Connection:
 
 
 def reset():
-    global refuse, connack, suback  # noqa: PLW0603 -- module state a test scripts
+    global refuse, connack, suback, puback  # noqa: PLW0603 -- module state a test scripts
     refuse = None
     connack = b""
     suback = 0
+    puback = b""
     connections.clear()
     fake_socket.servers[PORT] = Connection

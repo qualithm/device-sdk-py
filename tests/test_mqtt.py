@@ -1,7 +1,7 @@
 import fake_gateway
 from pico_case import PicoCase
 
-from qualithm_device import pico
+from qualithm_device import PublishRefusedError, pico
 
 #: Every property the protocol allows a CONNACK or a PUBLISH, by how its value is laid out.
 PROPERTIES = (
@@ -37,6 +37,43 @@ class SessionTest(PicoCase):
 
         self.assertEqual(client.published, [("telemetry", b"{}"), ("capabilities", b"x" * 300)])
         self.assertEqual(client.subscribed, ["command/#", "command/power"])
+
+    def test_names_a_message_and_waits_for_its_acknowledgement(self):
+        session, client = self.open()
+        for answer in (b"", b"\x00", b"\x00\x00", b"\x10\x00"):
+            fake_gateway.puback = answer
+            session.publish("telemetry", b"x" * 300, "id-1")
+
+        self.assertEqual(client.published, [("telemetry", b"x" * 300)] * 4)
+        self.assertEqual(client.msg_ids, ["id-1"] * 4)
+
+    def test_raises_the_gateways_refusal_and_keeps_the_session(self):
+        session, client = self.open()
+        for answer, reason, message in (
+            (b"\x97\x08\x1f\x00\x05quota", "quota", "(code 0x97: quota)"),
+            (b"\x99", "", "(code 0x99)"),
+        ):
+            fake_gateway.puback = answer
+            with self.assertRaises(PublishRefusedError) as caught:
+                session.publish("telemetry", b"{}", "id-1")
+            self.assertEqual((caught.exception.code, caught.exception.reason), (answer[0], reason))
+            self.assertIn(message, str(caught.exception))
+
+        fake_gateway.puback = b""
+        session.publish("telemetry", b"{}", "id-2")
+        self.assertEqual(client.msg_ids[-1], "id-2")
+
+    def test_raises_oserror_when_an_acknowledgement_is_missing_or_wrong(self):
+        for answer in (
+            b"",  # none
+            b"\x40\x02\x00\x09",  # another publish's
+            b"\x40\x04\x00\x01\x97\x05",  # properties past the end
+        ):
+            session, client = self.open()
+            client.silent = True
+            client.sock.feed(answer)
+            with self.assertRaises(OSError):
+                session.publish("telemetry", b"{}", "id-1")
 
     def test_polls_every_waiting_message(self):
         session, client = self.open()
