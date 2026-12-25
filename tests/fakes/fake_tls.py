@@ -7,6 +7,8 @@ CERT_REQUIRED = 2
 contexts = []
 #: Raised by the next handshake when set, as a certificate that doesn't verify would.
 handshake_error = None
+#: Raised by loading a device's key and certificate when set, as an unreadable one would.
+key_error = None
 
 
 class SSLContext:
@@ -23,6 +25,8 @@ class SSLContext:
         self.cadata = cadata
 
     def load_cert_chain(self, cert, key):
+        if key_error is not None:
+            raise key_error
         self.cert_chain = (cert, key)
 
     def wrap_socket(self, sock, server_hostname=None):
@@ -33,6 +37,7 @@ class SSLContext:
 
 
 def reset():
-    global handshake_error  # noqa: PLW0603 -- module state a test scripts
+    global handshake_error, key_error  # noqa: PLW0603 -- module state a test scripts
     handshake_error = None
+    key_error = None
     contexts.clear()

@@ -53,23 +53,19 @@ class GatewayError(QualithmDeviceError):
 
 
 class GatewayUnavailableError(OSError):
-    """The gateway refused the session as unavailable.
+    """The gateway refused the session because another gateway serves the device.
 
-    That is how a gateway redirects an MQTT 3.1.1 client: renewing the credential names the gateway
-    the device belongs on now. A transport raises it from `open()`; the SDK turns it into a
-    `GatewayError` when no other gateway answers.
+    Renewing the credential names the gateway the device belongs on now. A transport raises it from
+    `open()`; the SDK turns it into a `GatewayError` when no other gateway answers.
     """
 
 
-#: Why a gateway refuses a device's session with MQTT 3.1.1 code 5, and what to do about it.
-REFUSED_CAUSES = (
-    "its credential is wrong or expired, it is parked, or its team is at its plan's"
-    " connected-device limit: check Usage in the app"
-)
+#: Why a gateway refuses a device as not authorized.
+REFUSED_CAUSES = "its credential is wrong or expired, or it is parked"
 
 
 class SessionRefusedError(OSError):
-    """The gateway refused the device's session (MQTT 3.1.1 code 5).
+    """The gateway refused the device's session: not authorized, or its team is at its plan's limit.
 
     A transport raises it from `open()`; the SDK turns it into a `GatewayRefusedError`. The
     refusal can clear on its own, as when a connected-device slot frees, so a board retries it.
@@ -77,7 +73,7 @@ class SessionRefusedError(OSError):
 
 
 class GatewayRefusedError(GatewayError):
-    """The gateway refused the device: see `REFUSED_CAUSES` for why."""
+    """The gateway refused the device: not authorized, or its team is at its plan's limit."""
 
 
 class ShortOfMemoryError(OSError):
@@ -93,6 +89,25 @@ class LowMemoryError(QualithmDeviceError):
 
     Retrying doesn't help until the program uses less: import fewer modules, or keep less in memory.
     """
+
+
+class PublishRefusedError(QualithmDeviceError):
+    """The gateway answered a publish with a failure, and the session stays open.
+
+    A transport raises it from `publish()`; the SDK keeps the last one in `Device.reading_refusal`.
+
+    Attributes:
+        code: The MQTT 5.0 reason code.
+        reason: The gateway's reason, or an empty string when it gave none.
+    """
+
+    def __init__(self, code: int, reason: str) -> None:
+        """Record the code and reason."""
+        super().__init__(
+            "the gateway refused the publish (code 0x%02x%s)" % (code, reason and ": " + reason)
+        )
+        self.code = code
+        self.reason = reason
 
 
 class TopicError(QualithmDeviceError):

@@ -1,6 +1,8 @@
 """`connect()` and the `Device` it returns: claim once, renew on time, keep one gateway session."""
 
+import binascii
 import json
+import os
 import time
 
 from qualithm_device._backoff import reconnect_delay, refused_delay
@@ -14,6 +16,7 @@ from qualithm_device._errors import (
     GatewayUnavailableError,
     LowMemoryError,
     PayloadTooLargeError,
+    PublishRefusedError,
     RenewError,
     SessionRefusedError,
     ShortOfMemoryError,
@@ -80,6 +83,12 @@ BATCH_BURST = 40
 BATCH_WAIT_MS = 50
 #: How long a session stays up before a drop is a new one, not another failure to connect.
 STABLE_S = 60
+#: The PUBACK reason codes for a reading the gateway didn't store but may yet: it is busy, or over a
+#: budget. Any other refusal would be the same however often the reading is sent.
+_BUSY = 0x83
+_QUOTA_EXCEEDED = 0x97
+#: The reason that sets the team's used-up month apart from a budget that refills.
+_MONTH_USED = "team's monthly events used"
 _BATCH_START = b'{"readings": ['
 _BATCH_JOIN = b", "
 _BATCH_END = b"]}"
@@ -158,6 +167,7 @@ class Device:
         credential: The credential the session authenticated with.
         renew_error: The last renewal failure, kept while the old credential is still valid.
         refusal: The gateway's last refusal of a reconnect, until a reconnect is accepted.
+        reading_refusal: The gateway's last refusal of a reading, until it stores one.
     """
 
     def __init__(  # noqa: PLR0913, PLR0917 -- what connect() resolved, handed over whole
@@ -183,6 +193,7 @@ class Device:
         self.credential = credential
         self.renew_error: RenewError | None = None
         self.refusal: GatewayRefusedError | None = None
+        self.reading_refusal: PublishRefusedError | None = None
         self._session: Session | None = session
         self._closed = False
         self._transport = transport
@@ -211,11 +222,22 @@ class Device:
         #: Encoded readings taken while offline, oldest first, and their total size.
         self._buffer: list[bytes] = []
         self._buffered = 0
+        #: How many of the oldest readings were last sent as one batch, and its `msg-id`: sent
+        #: again it is the same batch, so the gateway stores it once.
+        self._batch: tuple[int, str] | None = None
+        #: Whether the gateway may have stored that batch all the same: it gave no answer, or was
+        #: too busy to be sure.
+        self._unsure = False
+        #: Refusals in a row of readings to send again, and the wait the last one started.
+        self._held = 0
+        self._held_at: float = 0
+        self._held_ms = 0
         #: The last session's payload ceiling, checked before a reading is kept.
         self._limit = session.max_packet_size
-        #: Whether the session has received anything. One that drops before that, and before
+        #: Whether the session has received a message. One that drops before that, and before
         #: `STABLE_S`, counts as a failed attempt, so a gateway that accepts the device and then
-        #: drops it is backed off. A publish proves nothing: at QoS 0 it only reaches the socket.
+        #: drops it is backed off. An acknowledged publish proves nothing: one can come before
+        #: every drop.
         self._proven = True
         self._opened_at: float = 0
         #: Failed attempts since a session last held, and the wait the last one started.
@@ -274,7 +296,7 @@ class Device:
         if session is not None:
             try:  # noqa: SIM105 -- MicroPython has no contextlib
                 session.close()
-            except OSError:
+            except (OSError, MemoryError):
                 pass
 
     def _reconnect(self) -> "Session":
@@ -295,7 +317,7 @@ class Device:
     def _attempt(self) -> "Session | None":
         """Try once to open a new session; None when that failed, which starts the backoff.
 
-        A refusal (code 5) is kept in `refusal` and retried after `refused_delay`, so a board
+        A refusal is kept in `refusal` and retried after `refused_delay`, so a board
         comes back on its own once, for example, a connected-device slot frees.
 
         Raises:
@@ -333,7 +355,7 @@ class Device:
                 self._failed()
                 if not self._buffer:
                     raise
-                self._discard((len(self._buffer) + 1) // 2)
+                self._free_memory()
                 return None
             else:
                 self.refusal = None
@@ -398,7 +420,8 @@ class Device:
             _publish_manifest(session, self._manifest)
             for topic_filter in self._filters:
                 session.subscribe(topic_filter)
-            self._flush(session)
+            if not self._holding():
+                self._flush(session)
             ready = True
         finally:
             # Whatever went wrong, never leave a session open that is only partly set up.
@@ -412,32 +435,120 @@ class Device:
         if size > self._buffer_bytes:
             return
         while self._buffered + size > self._buffer_bytes:
-            self._discard(1)
+            # A batch that may be stored is only recognized whole: the oldest reading after it goes
+            # first, then all of it.
+            unsure = self._unsure_count()
+            if 0 < unsure < len(self._buffer):
+                self._buffered -= len(self._buffer.pop(unsure)) + READING_OVERHEAD_BYTES
+            else:
+                self._discard(unsure or 1)
         self._buffer.append(reading)
         self._buffered += size
 
     def _discard(self, count: int) -> None:
-        """Remove the `count` oldest readings from the buffer."""
-        for reading in self._buffer[:count]:
-            self._buffered -= len(reading) + READING_OVERHEAD_BYTES
+        """Remove the `count` oldest readings from the buffer, or as many as it holds.
+
+        Copies nothing, since it runs when memory has run out.
+        """
+        for index in range(min(count, len(self._buffer))):
+            self._buffered -= len(self._buffer[index]) + READING_OVERHEAD_BYTES
         del self._buffer[:count]
+        self._batch = None
+        self._unsure = False
+
+    def _unsure_count(self) -> int:
+        """How many of the oldest readings are a batch that may already be stored."""
+        return self._batch[0] if self._unsure and self._batch is not None else 0
+
+    def _free_memory(self) -> None:
+        """Drop the older half of the buffer, and all of a batch that may already be stored."""
+        self._discard(max((len(self._buffer) + 1) // 2, self._unsure_count()))
+
+    def _holding(self) -> bool:
+        """Whether the gateway refused readings for now and their wait hasn't run out."""
+        # A clock set back would otherwise hold them until it caught up.
+        return bool(self._held) and 0 <= (self._now() - self._held_at) * 1000 < self._held_ms
 
     def _flush(self, session: "Session") -> None:
-        """Send the buffered readings, oldest first. A batch leaves the buffer once it is sent."""
+        """Send the buffered readings, oldest first, until the gateway asks to wait.
+
+        A batch leaves the buffer once the gateway stores it, or refuses it for good.
+        """
         limit = session.max_packet_size
         sent = 0
         while self._buffer:
-            count, body = _next_batch(self._buffer, limit)
-            # Only a reading alone is ever too large, when this gateway's ceiling is the lower.
-            if limit is None or len(body) <= limit:
-                if sent >= BATCH_BURST:
-                    self._sleep_ms(BATCH_WAIT_MS)
-                session.publish(TELEMETRY_TOPIC, body)
-                sent += 1
+            count, msg_id = self._batch or (_batch_size(self._buffer, limit), _new_msg_id())
+            body = _batch_body(self._buffer, count)
+            if limit is not None and len(body) > limit:
+                # This gateway's ceiling is the lower: a batch is cut again, a reading alone goes.
+                if count > 1:
+                    self._batch = None
+                    self._unsure = False
+                else:
+                    self._discard(1)
+                continue
+            self._batch = (count, msg_id)
+            if sent >= BATCH_BURST:
+                self._sleep_ms(BATCH_WAIT_MS)
+            sent += 1
+            if not self._send(session, body, msg_id):
+                return
             self._discard(count)
+
+    def _flush_due(self, session: "Session") -> None:
+        """Send the readings the gateway refused for now, once their wait has run out."""
+        if not self._buffer or self._holding():
+            return
+        try:
+            self._flush(session)
+        except OSError:
+            self._lost()
+        except MemoryError:
+            # An answer may be half read, so the session goes too.
+            self._failed()
+            self._free_memory()
+            self._drop()
+
+    def _send(self, session: "Session", body: bytes, msg_id: str) -> bool:
+        """Publish readings and wait for the gateway's answer.
+
+        A team that has used its month's events clears the buffer.
+
+        Returns:
+            Whether they are done with: stored, or refused for good. When not, they are to be sent
+            again after `_held_ms`.
+
+        Raises:
+            OSError: The session failed.
+        """
+        try:
+            session.publish(TELEMETRY_TOPIC, body, msg_id)
+        except OSError:
+            self._unsure = True
+            raise
+        except PublishRefusedError as err:
+            self.reading_refusal = err
+            self._unsure = self._unsure or err.code == _BUSY
+            if err.code == _BUSY or (err.code == _QUOTA_EXCEEDED and err.reason != _MONTH_USED):
+                self._held += 1
+                self._held_at = self._now()
+                self._held_ms = reconnect_delay(self._held)
+                return False
+            self._held = 0
+            if err.code == _QUOTA_EXCEEDED:
+                # Nothing kept will be stored before the month resets.
+                self._discard(len(self._buffer))
+            return True
+        self.reading_refusal = None
+        self._held = 0
+        self._unsure = False
+        return True
 
     def publish(self, topic: str, payload: "bytes | str") -> None:
         """Publish to a device-relative topic, reconnecting first when the session dropped.
+
+        It goes at QoS 0: the gateway doesn't answer. `publish_reading` sends readings the gateway
+        acknowledges.
 
         Args:
             topic: The topic, e.g. `telemetry`.
@@ -473,6 +584,11 @@ class Device:
         `buffer_bytes`, and sent after the reconnect, before any newer one. When the memory is
         full, the oldest reading is dropped.
 
+        The gateway answers each reading. One it is too busy for, or that is over a rate limit, is
+        kept and sent again after a wait. One it refuses for good is
+        dropped, and so is every kept reading once the team has used its month's events.
+        `reading_refusal` holds the last refusal until a reading is stored.
+
         Args:
             metrics: The readings, e.g. `{"temperature": 21.4}`.
             ts_ms: When they were taken, in Unix milliseconds; now by default.
@@ -483,28 +599,48 @@ class Device:
             PayloadTooLargeError: The reading exceeds the gateway's ceiling.
             CredentialError: The session dropped and the credential has expired or was revoked.
             GatewayError: The device is closed; or, with buffering off, the publish failed on a
-                fresh session too.
+                fresh session too, or the gateway refused the reading for now.
         """
         if len(metrics) > MAX_METRICS:
             raise TooManyMetricsError(MAX_METRICS, len(metrics))
         when = int(self._now() * 1000) if ts_ms is None else ts_ms
         reading = telemetry_payload(metrics, when)
-        if not self._buffer_bytes:
-            self.publish(TELEMETRY_TOPIC, reading)
-            return
+        msg_id = ""
+        failure: OSError | PublishRefusedError | None = None
         for _ in range(2):
             session = self._connected()
             if self._limit is not None and len(reading) > self._limit:
                 raise PayloadTooLargeError(self._limit, len(reading))
             if session is None:
                 break
+            # Older readings the gateway refused for now go first.
+            self._flush_due(session)
+            if self._buffer or self._session is None:
+                break
+            # Named only once it is sent: an id for each reading kept would fragment a small heap.
+            msg_id = msg_id or _new_msg_id()
             try:
-                session.publish(TELEMETRY_TOPIC, reading)
-            except OSError:
+                if self._send(session, reading, msg_id):
+                    return
+            except OSError as err:
+                failure = err
                 self._lost()
+            except MemoryError:
+                # An answer may be half read, so the session goes too.
+                self._failed()
+                self._drop()
+                raise
             else:
-                return
+                failure = self.reading_refusal
+                break
+        if not self._buffer_bytes:
+            raise GatewayError(f"publish to {TELEMETRY_TOPIC} failed: {failure}") from failure
         self._keep(reading)
+        if failure is not None and len(self._buffer) == 1 and self._batch is None:
+            # It goes again on its own, under the same id.
+            self._batch = (1, msg_id)
+        if self._batch is None:
+            self._unsure = False
 
     def subscribe(self, topic_filter: str) -> None:
         """Subscribe to a device-relative topic filter, kept across reconnects.
@@ -622,6 +758,9 @@ class Device:
                 rest.append((topic, payload))
                 continue
             handler(None if command.trigger else command.value)
+        # After the handlers, which may have closed the device or lost the session.
+        if self._session is not None:
+            self._flush_due(self._session)
         return rest
 
     def _renew(self) -> bool:
@@ -674,8 +813,13 @@ class Device:
         self._drop()
 
 
-def _next_batch(buffer: "list[bytes]", limit: "int | None") -> "tuple[int, bytes]":
-    """The next payload to send from `buffer`, and how many readings it takes.
+def _new_msg_id() -> str:
+    """A `msg-id` no other message of the device has."""
+    return binascii.hexlify(os.urandom(8)).decode()
+
+
+def _batch_size(buffer: "list[bytes]", limit: "int | None") -> int:
+    """How many readings the next payload from `buffer` takes.
 
     Args:
         buffer: Encoded readings, oldest first; at least one.
@@ -683,20 +827,26 @@ def _next_batch(buffer: "list[bytes]", limit: "int | None") -> "tuple[int, bytes
     """
     ceiling = BATCH_BYTES if limit is None else min(BATCH_BYTES, limit)
     size = len(_BATCH_START) + len(_BATCH_END) + len(buffer[0])
-    parts = [_BATCH_START, buffer[0]]
     count = 1
     while count < len(buffer) and count < MAX_BATCH_READINGS:
         size += len(_BATCH_JOIN) + len(buffer[count])
         if size > ceiling:
             break
-        parts.append(_BATCH_JOIN)
-        parts.append(buffer[count])
         count += 1
+    return count
+
+
+def _batch_body(buffer: "list[bytes]", count: int) -> bytes:
+    """The payload carrying the first `count` readings of `buffer`."""
     if count == 1:
-        return 1, buffer[0]
+        return buffer[0]
+    parts = [_BATCH_START, buffer[0]]
+    for reading in buffer[1:count]:
+        parts.append(_BATCH_JOIN)
+        parts.append(reading)
     parts.append(_BATCH_END)
     # One join, so the body is only ever in memory once.
-    return count, b"".join(parts)
+    return b"".join(parts)
 
 
 def _publish_manifest(session: "Session", manifest: "dict[str, object]") -> None:
@@ -757,7 +907,7 @@ def _gateway_error(broker: Broker, err: OSError) -> "GatewayError | LowMemoryErr
 
 
 def _refused_error(broker: Broker, err: SessionRefusedError) -> GatewayRefusedError:
-    """The error for a session the gateway at `broker` refused (code 5)."""
+    """The error for a session the gateway at `broker` refused."""
     return GatewayRefusedError(
         f"failed to connect to the gateway at {broker.host}:{broker.port}: {err}"
     )
@@ -798,7 +948,7 @@ def _renew_for_moved_gateway(  # noqa: PLR0913, PLR0917 -- what connect() holds,
 
 
 class RefusedCheck:
-    """Finds out whether a device the gateway keeps refusing (code 5) was deleted."""
+    """Finds out whether a device the gateway keeps refusing was deleted."""
 
     def __init__(self) -> None:
         """Start with no refusals."""
@@ -1024,7 +1174,7 @@ def connect(  # noqa: PLR0913, PLR0915 -- the hero API takes every option by key
     try:
         session = _open_session(transport, broker, credential, keepalive_s)
     except GatewayUnavailableError as err:
-        # How a gateway redirects an MQTT 3.1.1 client: renewal names where the device belongs.
+        # The device belongs on another gateway, which renewal names.
         renewed = _renew_for_moved_gateway(
             credential, transport, crypto, store, provisioning_url, clock(), claimed=claimed
         )

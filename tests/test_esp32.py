@@ -3,6 +3,7 @@ import os
 import sys
 
 import esp32 as fake_esp32
+import fake_gateway
 import fake_gc
 import fake_socket
 import fake_time
@@ -11,7 +12,6 @@ import network
 import ntptime
 from device_fakes import FakeCrypto, wire
 from pico_case import STORE_PATH, Esp32Case, http
-from umqtt import simple
 
 from qualithm_device import (
     ClaimError,
@@ -195,10 +195,10 @@ class ConnectTest(Esp32Case):
 
         stored = esp32.FlashStore(STORE_PATH).load() or {}
         self.assertEqual(stored["token"], claimed["credential"]["token"])
-        topic, payload = simple.MQTTClient.instances[0].published[0]
+        topic, payload = fake_gateway.connections[0].published[0]
         self.assertEqual(topic, "capabilities")
         declared = json.loads(payload)["capabilities"]
-        topic, payload = simple.MQTTClient.instances[0].published[1]
+        topic, payload = fake_gateway.connections[0].published[1]
         self.assertEqual(topic, "telemetry")
         self.assertEqual(
             sorted(entry["config"]["metric"] for entry in declared),
@@ -214,7 +214,7 @@ class ConnectTest(Esp32Case):
         device = esp32.connect(URL, store=esp32.FlashStore(STORE_PATH), claim_code="qm_clm_x.y")
         device.publish_reading({"t": 1})
 
-        _, payload = simple.MQTTClient.instances[0].published[-1]
+        _, payload = fake_gateway.connections[0].published[-1]
         self.assertEqual(json.loads(payload)["ts"], JAN_1_2026 * 1000)
 
     def test_shows_steady_when_it_reconnects(self):
@@ -228,10 +228,10 @@ class ConnectTest(Esp32Case):
 
     def test_waits_with_attention_after_a_refusal_then_connects(self):
         claim_response()
-        simple.MQTTClient.refuse = 5
+        fake_gateway.refuse = 0x87
 
         def slot_frees():
-            simple.MQTTClient.refuse = None
+            fake_gateway.refuse = None
 
         fake_time.on_sleep = slot_frees
         light = Light()
@@ -246,7 +246,7 @@ class ConnectTest(Esp32Case):
         claim_response()
         store = esp32.FlashStore(STORE_PATH)
         esp32.connect(URL, store=store, claim_code="qm_clm_x.y").close()
-        simple.MQTTClient.refuse = 5
+        fake_gateway.refuse = 0x87
         fake_socket.response = http(401, b'{"message": "device credentials are invalid"}')
         light = Light()
 
@@ -294,7 +294,7 @@ class LowMemoryTest(Esp32Case):
         fake_tls.handshake_error = OSError(16)
         with self.assertRaises(LowMemoryError):
             self._connect()
-        self.assertTrue(simple.MQTTClient.instances[-1].sock.closed)
+        self.assertTrue(fake_gateway.connections[-1].sock.closed)
 
     def test_names_memory_when_the_socket_has_no_buffers(self):
         fake_esp32.idf_free = [6_000]
@@ -376,7 +376,7 @@ class StartTest(Esp32Case):
             self.read_back(),
             {"provisioningUrl": URL, "wifi": {"ssid": "home", "passphrase": "secret"}},
         )
-        _, payload = simple.MQTTClient.instances[0].published[1]
+        _, payload = fake_gateway.connections[0].published[1]
         self.assertEqual(json.loads(payload)["metrics"]["wifi_rssi_dbm"], -51)
 
     def test_keeps_the_claim_code_and_shows_attention_when_wifi_fails(self):

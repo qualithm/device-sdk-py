@@ -14,8 +14,12 @@ if TYPE_CHECKING:
         #: The largest packet the gateway accepts, from CONNACK, or None when it didn't say.
         max_packet_size: "int | None"
 
-        def publish(self, topic: str, payload: bytes) -> None:
-            """Publish a payload to a device-relative topic."""
+        def publish(self, topic: str, payload: bytes, msg_id: "str | None" = None) -> None:
+            """Publish a payload to a device-relative topic.
+
+            With `msg_id`, publish at QoS 1 with a `msg-id` user property, and raise
+            PublishRefusedError when the gateway's PUBACK is a failure.
+            """
             ...
 
         def subscribe(self, topic_filter: str) -> None:

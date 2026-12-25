@@ -12,8 +12,8 @@ class PrintingSession:
 
     max_packet_size: "int | None" = None
 
-    def publish(self, topic: str, payload: bytes) -> None:
-        """Print the publish."""
+    def publish(self, topic: str, payload: bytes, msg_id: "str | None" = None) -> None:
+        """Print the publish; a real session sends one with a `msg_id` at QoS 1."""
         print("publish", topic, payload.decode())
 
     def subscribe(self, topic_filter: str) -> None:

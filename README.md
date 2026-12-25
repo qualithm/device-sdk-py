@@ -17,6 +17,8 @@ declares what the device can do.
   credential.
 - **A session that stays up.** A renewal reopens the session on the new credential, and a dropped
   session reconnects with backoff, so the main loop has no reconnect code.
+- **Every reading acknowledged.** The gateway answers each one. A reading it can't take yet is sent
+  again.
 - **Readings kept while offline.** A device that loses its connection goes on taking readings, then
   sends the ones it kept once it is back.
 - **Capabilities declared on every connect.** Dashboards and automations list what a device
@@ -104,7 +106,7 @@ The board's LED shows where it is:
 | Fast flash, twice a second           | Needs attention: read the error on the REPL |
 | Off                                  | Not running, or unpowered                   |
 
-A board the gateway refuses (code 5) flashes for attention, waits at least a minute, then pulses
+A board the gateway refuses flashes for attention, waits at least a minute, then pulses
 and tries again until the gateway accepts it: check Usage in the app for the team's
 connected-device limit or a parked device. When its device was deleted, or its credential revoked,
 the board stops with a `CredentialError` after a few minutes. Delete the device in the app if it's
@@ -329,12 +331,22 @@ Each call makes at most one attempt to reconnect, and only once `reconnect_delay
 milliseconds have passed since the last one failed, or `refused_delay(attempt)` after a refusal.
 
 Kept readings take up to 8 KB, about 40 minutes of `system_info()` at one a minute. When that is
-full, or the board runs short of memory as it reconnects, the oldest are dropped. Set `buffer_bytes` on `connect()` or `start()` to keep more or fewer. They
-are lost if the board restarts. `buffer_bytes=0` keeps none: each call then waits until the gateway
-accepts the device again.
+full, or the board runs short of memory as it reconnects, the oldest are dropped. Set `buffer_bytes`
+on `connect()` or `start()` to keep more or fewer. They are lost if the board restarts.
+`buffer_bytes=0` keeps none: each call then waits until the gateway accepts the device again, and a
+reading refused for now raises `GatewayError`.
 
-A dropped connection takes the device a while to notice, up to a few minutes when Wi-Fi goes without
-warning. Readings it sent in that time can be lost.
+`publish_reading()` waits for the gateway's answer, up to 10 seconds when Wi-Fi goes without warning.
+A reading with no answer is kept, then sent again under the same id. The gateway stores it once when
+that is soon after, and may store it twice after a longer outage.
+
+The gateway can refuse a reading, and `device.reading_refusal` then says why until one is stored:
+
+- When the gateway is busy, or the device or its team is over a rate limit, the reading is kept and
+  sent again after a wait.
+- When the team has used its month's events, the reading and every kept one are dropped. Later
+  readings are stored once the month resets or the team moves to a larger plan.
+- When the reading itself is invalid, it is dropped.
 
 Renewals go to the API of the device's zone. The platform names it at claim and at each renewal,
 and the SDK stores it with the credential. A credential without one, such as one an earlier SDK
@@ -367,8 +379,9 @@ Every error subclasses `QualithmDeviceError`:
 | `EnrollError`          | certificate enrollment fails                                                |
 | `RenewError`           | renewal fails; kept in `device.renew_error`, never raised by `connect`      |
 | `GatewayError`         | no broker is known, the session is refused, or the device is offline        |
-| `GatewayRefusedError`  | a `GatewayError` for a refusal (code 5); a reconnect keeps it in `refusal`  |
+| `GatewayRefusedError`  | a `GatewayError` for a refusal, saying why; a reconnect keeps it in `refusal`  |
 | `LowMemoryError`       | an ESP32 hasn't enough free memory for TLS: make the program use less       |
+| `PublishRefusedError`  | never by a `Device`: a refused reading's code and reason, kept in `reading_refusal` |
 | `TopicError`           | a topic, command payload or reading breaks the grammar                      |
 | `PayloadTooLargeError` | a payload exceeds the ceiling the gateway advertised                        |
 | `TooManyMetricsError`  | a reading carries more than 64 metrics, the most one event holds            |

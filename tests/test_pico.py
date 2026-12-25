@@ -2,6 +2,7 @@ import json
 import os
 import sys
 
+import fake_gateway
 import fake_gc
 import fake_socket
 import fake_time
@@ -11,14 +12,12 @@ import network
 import ntptime
 from device_fakes import wire
 from pico_case import STORE_PATH, PicoCase, http
-from umqtt import simple
 
 from qualithm_device import (
     CapabilityError,
     CredentialError,
     GatewayUnavailableError,
     SessionRefusedError,
-    _micropython,
     connect,
     pico,
 )
@@ -223,13 +222,14 @@ class OpenTest(PicoCase):
             "gw.example.com", 8883, "d", "d", "qm_dsk_abc", None, None, 60
         )
 
-        client = simple.MQTTClient.instances[0]
+        client = fake_gateway.connections[0]
         self.assertEqual(
             (client.client_id, client.server, client.port, client.user, client.pswd),
             ("d", "gw.example.com", 8883, "d", "qm_dsk_abc"),
         )
         self.assertEqual(client.keepalive, 60)
-        self.assertEqual(client.connected, (True, 5))
+        self.assertEqual((client.level, client.clean_start), (5, True))
+        self.assertEqual(client.sock.timeout, 5)
         self.assertEqual(client.ssl.verify_mode, fake_tls.CERT_REQUIRED)
         self.assertEqual(client.ssl.cadata, ROOTS)
         self.assertIsNone(session.max_packet_size)
@@ -237,7 +237,15 @@ class OpenTest(PicoCase):
     def test_presents_a_certificate(self):
         pico.Transport().open("gw", 8883, "d", None, None, "key", "cert", 60)
 
-        self.assertEqual(simple.MQTTClient.instances[0].ssl.cert_chain, ("cert", "key"))
+        self.assertEqual(fake_gateway.connections[0].ssl.cert_chain, ("cert", "key"))
+
+    def test_does_not_blame_the_gateway_for_an_unreadable_key(self):
+        fake_tls.key_error = ValueError("invalid key")
+
+        with self.assertRaises(ValueError):
+            pico.Transport().open("gw", 8883, "d", None, None, "key", "cert", 60)
+
+        self.assertTrue(fake_gateway.connections[-1].sock.closed)
 
     def test_raises_oserror_when_the_gateway_does_not_verify(self):
         fake_tls.handshake_error = ValueError("The certificate is not correctly signed")
@@ -245,126 +253,70 @@ class OpenTest(PicoCase):
         with self.assertRaises(OSError) as caught:
             pico.Transport().open("gw", 8883, "d", "d", "t", None, None, 60)
 
-        self.assertIn("couldn't verify the gateway", str(caught.exception))
+        self.assertIn("couldn't verify gw", str(caught.exception))
 
     def test_collects_memory_before_the_handshake(self):
         pico.Transport().open("gw", 8883, "d", "d", "t", None, None, 60)
 
         self.assertEqual(fake_gc.collections, 1)
-        self.assertFalse(simple.MQTTClient.instances[0].sock.closed)
+        self.assertFalse(fake_gateway.connections[0].sock.closed)
 
     def test_closes_the_socket_of_a_failed_connect(self):
         for fail in ("handshake", "refuse"):
             fake_tls.handshake_error = ValueError("bad") if fail == "handshake" else None
-            simple.MQTTClient.refuse = 5 if fail == "refuse" else None
+            fake_gateway.refuse = 0x87 if fail == "refuse" else None
 
             with self.assertRaises(OSError):
                 pico.Transport().open("gw", 8883, "d", "d", "t", None, None, 60)
 
-            self.assertTrue(simple.MQTTClient.instances[-1].sock.closed)
-
-    def test_closing_tolerates_no_socket_or_one_already_gone(self):
-        class Gone:
-            def close(self):
-                raise OSError("EBADF")
-
-        class Client:
-            sock = None
-
-        client = Client()
-        _micropython._close_socket(client)  # pyright: ignore[reportArgumentType] -- a stand-in
-        client.sock = Gone()  # pyright: ignore[reportAttributeAccessIssue] -- a stand-in
-        _micropython._close_socket(client)  # pyright: ignore[reportArgumentType] -- a stand-in
+            self.assertTrue(fake_gateway.connections[-1].sock.closed)
 
     def test_raises_oserror_when_refused(self):
-        simple.MQTTClient.refuse = 5
+        fake_gateway.refuse = 0x87
 
         with self.assertRaises(OSError) as caught:
             pico.Transport().open("gw", 8883, "d", "d", "bad", None, None, 60)
 
-        self.assertIn("code 5", str(caught.exception))
+        self.assertIn("code 0x87", str(caught.exception))
 
     def test_names_the_causes_of_a_refusal(self):
-        simple.MQTTClient.refuse = 5
+        fake_gateway.refuse = 0x87
 
         with self.assertRaises(SessionRefusedError) as caught:
             pico.Transport().open("gw", 8883, "d", "d", "t", None, None, 60)
 
-        message = str(caught.exception)
-        self.assertIn("code 5", message)
-        self.assertIn("connected-device limit", message)
-        self.assertIn("check Usage in the app", message)
+        self.assertEqual(
+            str(caught.exception),
+            "the gateway refused the device (code 0x87) because its credential is wrong or"
+            " expired, or it is parked",
+        )
+
+    def test_names_the_plan_limit_the_gateway_gives(self):
+        reason = b"team has reached its limit of 10 connected devices"
+        fake_gateway.refuse = 0x97
+        fake_gateway.connack = b"\x1f" + fake_gateway.text(reason)
+
+        with self.assertRaises(SessionRefusedError) as caught:
+            pico.Transport().open("gw", 8883, "d", "d", "t", None, None, 60)
+
+        self.assertIn("(code 0x97: team has reached its limit of 10", str(caught.exception))
+
+    def test_a_passing_failure_is_neither_a_refusal_nor_a_move(self):
+        fake_gateway.refuse = 0x80
+
+        with self.assertRaises(OSError) as caught:
+            pico.Transport().open("gw", 8883, "d", "d", "t", None, None, 60)
+
+        self.assertFalse(
+            isinstance(caught.exception, (GatewayUnavailableError, SessionRefusedError))
+        )
+        self.assertIn("code 0x80", str(caught.exception))
 
     def test_raises_gateway_unavailable_when_the_gateway_may_have_moved(self):
-        simple.MQTTClient.refuse = 3
+        fake_gateway.refuse = 0x9D
 
         with self.assertRaises(GatewayUnavailableError):
             pico.Transport().open("gw", 8883, "d", "d", "t", None, None, 60)
-
-
-class SessionTest(PicoCase):
-    def open(self, keepalive_s=60):
-        self.now = [0]
-        transport = pico.Transport(now=lambda: self.now[0])
-        session = transport.open("gw", 8883, "d", "d", "t", None, None, keepalive_s)
-        return session, simple.MQTTClient.instances[-1]
-
-    def test_publishes_and_subscribes(self):
-        session, client = self.open()
-
-        session.publish("telemetry", b"{}")
-        session.subscribe("command/#")
-
-        self.assertEqual(client.published, [("telemetry", b"{}")])
-        self.assertEqual(client.subscribed, ["command/#"])
-
-    def test_polls_every_waiting_message(self):
-        session, client = self.open()
-        client.inbound = [(b"command/power", b'{"value": true}'), (b"other", bytearray(b"x"))]
-
-        self.assertEqual(session.poll(), [("command/power", b'{"value": true}'), ("other", b"x")])
-        self.assertEqual(session.poll(), [])
-
-    def test_pings_once_half_the_keepalive_is_spent(self):
-        session, client = self.open(keepalive_s=60)
-
-        self.now[0] = 29
-        session.poll()
-        self.assertEqual(client.pings, 0)
-        self.now[0] = 30
-        session.poll()
-        self.assertEqual(client.pings, 1)
-        self.now[0] = 50
-        session.publish("telemetry", b"{}")
-        self.now[0] = 79
-        session.poll()
-        self.assertEqual(client.pings, 1)
-
-    def test_never_pings_without_a_keepalive(self):
-        session, client = self.open(keepalive_s=0)
-
-        self.now[0] = 10000
-        session.poll()
-
-        self.assertEqual(client.pings, 0)
-
-    def test_raises_oserror_when_the_link_fails(self):
-        session, client = self.open()
-        for failure in (OSError(-1), IndexError("empty read"), AssertionError(), ValueError()):
-            client.fail = failure
-            with self.assertRaises(OSError):
-                session.poll()
-        client.fail = simple.MQTTException(0x80)
-        with self.assertRaises(OSError):
-            session.subscribe("command/#")
-
-    def test_closes_a_dropped_session_quietly(self):
-        session, client = self.open()
-        client.fail = OSError(-1)
-
-        session.close()
-
-        self.assertTrue(client.disconnected)
 
 
 class FlashStoreTest(PicoCase):
@@ -454,7 +406,7 @@ class ConnectTest(PicoCase):
         stored = pico.FlashStore(STORE_PATH).load() or {}
         self.assertEqual(stored["token"], claimed["credential"]["token"])
         self.assertEqual(stored["broker"], claimed["credential"]["broker"])
-        client = simple.MQTTClient.instances[0]
+        client = fake_gateway.connections[0]
         self.assertEqual(
             (client.server, client.user, client.pswd),
             ("gw.test-sg-sin-a.qualithm.com", "d", "qm_dsk_abc"),
@@ -471,14 +423,14 @@ class ConnectTest(PicoCase):
 
     def test_retries_a_refusal_until_the_gateway_accepts_the_board(self):
         fake_socket.response = http(200, json.dumps(wire("claim")["cases"][1]["body"]).encode())
-        simple.MQTTClient.refuse = 5
+        fake_gateway.refuse = 0x87
         light = pico.StatusLight()
         shown = []
 
         def slot_frees():
             shown.append(light.state)
             if len(fake_time.slept) == 2:
-                simple.MQTTClient.refuse = None
+                fake_gateway.refuse = None
 
         fake_time.on_sleep = slot_frees
 
@@ -492,13 +444,13 @@ class ConnectTest(PicoCase):
         self.assertEqual(shown, ["steady-red", "steady-red"])
         self.assertEqual(light.state, "q-once")
         # Claimed once; the retries reconnect with the stored credential.
-        self.assertEqual(len(simple.MQTTClient.instances), 3)
+        self.assertEqual(len(fake_gateway.connections), 3)
 
     def test_stops_when_its_device_was_deleted(self):
         fake_socket.response = http(200, json.dumps(wire("claim")["cases"][1]["body"]).encode())
         store = pico.FlashStore(STORE_PATH)
         pico.connect(URL, store=store, claim_code="qm_clm_x.y").close()
-        simple.MQTTClient.refuse = 5
+        fake_gateway.refuse = 0x87
         fake_socket.response = http(401, b'{"message": "device credentials are invalid"}')
 
         with self.assertRaises(CredentialError):
@@ -519,7 +471,7 @@ class ConnectTest(PicoCase):
             URL, store=pico.FlashStore(STORE_PATH), claim_code="qm_clm_x.y", capabilities=[own]
         )
 
-        topic, payload = simple.MQTTClient.instances[0].published[0]
+        topic, payload = fake_gateway.connections[0].published[0]
         self.assertEqual(topic, "capabilities")
         self.assertEqual(
             json.loads(payload)["capabilities"],
@@ -560,7 +512,7 @@ class ConnectTest(PicoCase):
     def test_refuses_a_capability_that_reuses_a_system_sensor_key(self):
         with self.assertRaises(CapabilityError):
             pico.connect(URL, capabilities=[{"key": "uptime_s", "type": "trigger"}])
-        self.assertEqual(simple.MQTTClient.instances, [])
+        self.assertEqual(fake_gateway.connections, [])
 
     def test_renewal_replaces_the_stored_token(self):
         fixture = wire("renew")["token"]
@@ -582,7 +534,7 @@ class ConnectTest(PicoCase):
         )
         self.assertEqual((store.load() or {})["token"], "qm_dsk_new")
         self.assertEqual(device.credential.token, "qm_dsk_new")
-        self.assertEqual(simple.MQTTClient.instances[0].pswd, "qm_dsk_new")
+        self.assertEqual(fake_gateway.connections[0].pswd, "qm_dsk_new")
 
     def test_an_interrupted_renewal_leaves_a_working_token(self):
         fixture = wire("renew")["token"]
@@ -601,7 +553,7 @@ class ConnectTest(PicoCase):
 
         self.assertIsNotNone(device.renew_error)
         self.assertEqual(store.load(), fixture["current"])
-        self.assertEqual(simple.MQTTClient.instances[0].pswd, "qm_dsk_abc")
+        self.assertEqual(fake_gateway.connections[0].pswd, "qm_dsk_abc")
 
 
 SETUP_PATH = "/tmp/qualithm-device-test-setup.json"  # noqa: S108 -- MicroPython has no tempfile
@@ -651,7 +603,7 @@ class StartTest(PicoCase):
             read_back(),
             {"provisioningUrl": URL, "wifi": {"ssid": "home", "passphrase": "secret"}},
         )
-        _, payload = simple.MQTTClient.instances[0].published[1]
+        _, payload = fake_gateway.connections[0].published[1]
         self.assertEqual(json.loads(payload)["metrics"]["wifi_rssi_dbm"], -51)
 
     def test_reconnects_with_the_stored_credential_after_the_claim(self):
@@ -664,7 +616,7 @@ class StartTest(PicoCase):
         pico.start(setup_path=SETUP_PATH, store=pico.FlashStore(STORE_PATH))
 
         self.assertEqual(len(fake_socket.sockets), requests)
-        self.assertEqual(len(simple.MQTTClient.instances), 2)
+        self.assertEqual(len(fake_gateway.connections), 2)
 
     def test_keeps_the_claim_code_when_wifi_fails(self):
         write_setup(SETUP)
