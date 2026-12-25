@@ -157,8 +157,8 @@ class Button:
         return True
 
     def read(self) -> "dict[str, float]":
-        """Give the clicks counted since the board started."""
-        return {"button_presses": self._presses}
+        """Give the clicks counted since the board started, and whether the LED is on."""
+        return {"button_presses": self._presses, "button_light": 1 if self.lit else 0}
 
 
 class Display:
@@ -170,20 +170,28 @@ class Display:
     def __init__(self, i2c: "machine.I2C") -> None:
         """Hold the bus."""
         self._i2c = i2c
+        #: The message it should show, kept so that it survives a loose cable.
+        self.message: object = MESSAGES[0]
 
     def setup(self) -> None:
-        """Start the display, blank."""
-        self.show(MESSAGES[0])
+        """Show the message last asked for: none, to begin with."""
+        self.show()
 
-    def show(self, message: object) -> None:
-        """Show one of `MESSAGES`, starting the display again in case it lost power."""
+    def show(self) -> None:
+        """Show `message`, starting the display again in case it lost power."""
         # Only a kit with a display needs it: mip.install("ssd1306").
         from ssd1306 import SSD1306_I2C  # noqa: PLC0415  # pyright: ignore[reportMissingImports]
 
         screen = SSD1306_I2C(128, 32, self._i2c)
-        if message != MESSAGES[0]:
-            screen.text(str(message), 0, 12)
+        if self.message != MESSAGES[0]:
+            screen.text(str(self.message), 0, 12)
             screen.show()
+
+    def read(self) -> "dict[str, float]":
+        """Give the message's position in `MESSAGES`, once the display answers."""
+        # The display's own no-operation command.
+        self._i2c.writeto(self.ADDRESS, b"\x00\xe3")
+        return {"message": MESSAGES.index(str(self.message))}
 
 
 # ---------------------------------------------------------------------------
@@ -205,6 +213,8 @@ class Kit:
         self._modules = [module for module in modules if module is not None]
         #: The modules that need setting up before their next use: all of them, to begin with.
         self._idle = list(self._modules)
+        #: The modules a command has just changed, whose readings are due at once.
+        self._changed: list[Module] = []
 
     def capabilities(self) -> "list[Mapping[str, object]]":
         """List what the modules found can do."""
@@ -237,18 +247,22 @@ class Kit:
             def set_light(on: object) -> None:
                 button.lit = on
                 self.attempt(button, button.light)
+                self._changed.append(button)
 
             device.on_command("button_light", set_light)
         if display is not None:
 
             def set_message(message: object) -> None:
-                self.attempt(display, lambda: display.show(message))
+                display.message = message
+                self.attempt(display, display.show)
+                self._changed.append(display)
 
             device.on_command("message", set_message)
 
     def events(self) -> "dict[str, float]":
-        """Read the button and the accelerometer, and give what just happened."""
-        reading = {}
+        """Give what just happened: a command carried out, a click or a move."""
+        changed, self._changed = self._changed, []
+        reading = self._read(changed)
         if self.button is not None and self.attempt(self.button, self.button.clicked):
             reading.update(self.button.read())
         if self.motion is not None and self.attempt(self.motion, self.motion.moved):
@@ -256,13 +270,15 @@ class Kit:
         return reading
 
     def read(self) -> "dict[str, float]":
-        """Read every sensor that answers."""
+        """Read every module that answers."""
+        return self._read(self._modules)
+
+    def _read(self, modules: "list[Module]") -> "dict[str, float]":
         reading = {}
-        for module in (self.climate, self.motion, self.button):
-            if module is not None:
-                values = self.attempt(module, module.read)
-                if isinstance(values, dict):
-                    reading.update(values)
+        for module in modules:
+            values = self.attempt(module, module.read)
+            if isinstance(values, dict):
+                reading.update(values)
         return reading
 
 
