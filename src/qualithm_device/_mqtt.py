@@ -3,6 +3,7 @@
 from qualithm_device._errors import (
     REFUSED_CAUSES,
     GatewayUnavailableError,
+    PublishRefusedError,
     SessionRefusedError,
 )
 
@@ -15,6 +16,7 @@ if TYPE_CHECKING:
 
 _CONNACK = 2
 _PUBLISH = 3
+_PUBACK = 4
 _SUBACK = 9
 _DISCONNECT = 14
 
@@ -132,11 +134,16 @@ def _properties(data: bytes, at: int) -> "tuple[dict[int, int | bytes], int]":
     return found, end
 
 
+def _reason_string(data: bytes, at: int) -> str:
+    """The reason string the properties at `at` carry, or an empty string."""
+    detail = _properties(data, at)[0].get(_REASON_STRING) if at < len(data) else None
+    return detail.decode() if isinstance(detail, bytes) else ""
+
+
 def _reason(code: int, data: bytes, at: int) -> str:
     """A reason code, and the reason string when the properties at `at` carry one."""
-    text = "code 0x%02x" % code
-    detail = _properties(data, at)[0].get(_REASON_STRING) if at < len(data) else None
-    return "%s: %s" % (text, detail.decode()) if isinstance(detail, bytes) and detail else text
+    detail = _reason_string(data, at)
+    return "code 0x%02x%s" % (code, detail and ": " + detail)
 
 
 def _refusal(code: int, reason: str) -> OSError:
@@ -225,17 +232,34 @@ class Session:
         if isinstance(keepalive_s, int):
             self._keepalive_s = keepalive_s
 
-    def publish(self, topic: str, payload: bytes) -> None:
-        """Publish at QoS 0.
+    def publish(self, topic: str, payload: bytes, msg_id: "str | None" = None) -> None:
+        """Publish at QoS 0, or with `msg_id` at QoS 1, waiting for the gateway's answer.
 
         Args:
             topic: The device-relative topic.
             payload: The message body.
+            msg_id: Names the message, so the gateway stores one sent again with it once.
 
         Raises:
-            OSError: The connection failed.
+            PublishRefusedError: The gateway refused the message; the session stays open.
+            OSError: The connection failed, or no answer came.
         """
-        self._send(0x30, _text(topic) + b"\x00", payload)
+        if msg_id is None:
+            self._send(0x30, _text(topic) + b"\x00", payload)
+            return
+        packet_id = self._next_packet_id()
+        named = bytes([_USER_PROPERTY]) + _text("msg-id") + _text(msg_id)
+        self._send(0x32, _text(topic) + packet_id + _varint(len(named)) + named, payload)
+        body = self._answer(_PUBACK)
+        try:
+            code = body[2] if len(body) > 2 else 0  # noqa: PLR2004 -- success may be left out
+            reason = _reason_string(body, 3)
+        except (IndexError, ValueError) as err:
+            raise OSError("the gateway sent a malformed packet") from err
+        if body[:2] != packet_id:
+            raise OSError("the gateway acknowledged another publish")
+        if code >= _FAILURE:
+            raise PublishRefusedError(code, reason)
 
     def subscribe(self, topic_filter: str) -> None:
         """Subscribe at QoS 0 and wait for the gateway's acknowledgement.
@@ -246,8 +270,7 @@ class Session:
         Raises:
             OSError: The connection failed, or the gateway refused the subscription.
         """
-        self._packet_id = self._packet_id % _MAX_PACKET_ID + 1
-        packet_id = self._packet_id.to_bytes(2, "big")
+        packet_id = self._next_packet_id()
         self._send(0x82, packet_id + b"\x00" + _text(topic_filter) + b"\x00")
         body = self._answer(_SUBACK)
         try:
@@ -303,6 +326,11 @@ class Session:
             self._stream.close()
         except OSError:
             pass
+
+    def _next_packet_id(self) -> bytes:
+        """The next packet id, from 1 to 65,535. Only one is ever waiting for its answer."""
+        self._packet_id = self._packet_id % _MAX_PACKET_ID + 1
+        return self._packet_id.to_bytes(2, "big")
 
     def _send(self, first: int, head: bytes, payload: bytes = b"") -> None:
         """Send one packet: its first byte, then its body, given in two parts to save a copy."""

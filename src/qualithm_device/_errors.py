@@ -91,6 +91,25 @@ class LowMemoryError(QualithmDeviceError):
     """
 
 
+class PublishRefusedError(QualithmDeviceError):
+    """The gateway answered a publish with a failure, and the session stays open.
+
+    A transport raises it from `publish()`; the SDK keeps the last one in `Device.reading_refusal`.
+
+    Attributes:
+        code: The MQTT 5.0 reason code.
+        reason: The gateway's reason, or an empty string when it gave none.
+    """
+
+    def __init__(self, code: int, reason: str) -> None:
+        """Record the code and reason."""
+        super().__init__(
+            "the gateway refused the publish (code 0x%02x%s)" % (code, reason and ": " + reason)
+        )
+        self.code = code
+        self.reason = reason
+
+
 class TopicError(QualithmDeviceError):
     """A topic, capability key or command payload breaks the wire grammar."""
 

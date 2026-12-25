@@ -2,7 +2,7 @@
 
 import json
 
-from qualithm_device import GatewayUnavailableError, SessionRefusedError
+from qualithm_device import GatewayUnavailableError, PublishRefusedError, SessionRefusedError
 
 
 def wire(name):
@@ -29,10 +29,19 @@ class FakeSession:
         self.inbound = []
         self.closed = False
         self.fail = False
+        #: The (code, reason) the next named publishes are refused with, in order.
+        self.refusals = []
+        #: Every named publish, refused ones too: its `msg-id` and payload.
+        self.named = []
 
-    def publish(self, topic, payload):
+    def publish(self, topic, payload, msg_id=None):
         if self.fail:
             raise OSError("link down")
+        if msg_id is not None:
+            self.named.append((msg_id, payload))
+            if self.refusals:
+                code, reason = self.refusals.pop(0)
+                raise PublishRefusedError(code, reason)
         self.published.append((topic, payload))
 
     def subscribe(self, topic_filter):
