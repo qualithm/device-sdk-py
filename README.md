@@ -474,4 +474,8 @@ Apache-2.0
 
 <!-- hub:licence:start -->
 
+The licence covers this SDK's code. Using Qualithm itself is covered by the
+[Terms of Service](https://qualithm.com/legal/terms) and the
+[Privacy Policy](https://qualithm.com/legal/privacy).
+
 <!-- hub:licence:end -->
