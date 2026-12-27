@@ -323,6 +323,10 @@ invalid key or a sensor's key raises `CapabilityError`. A command whose value do
 declaration (out of range, not a declared option, or the wrong type) skips the handler and comes
 back from `poll()` with the other messages.
 
+`poll()` acknowledges each command as it hands it over, so call it often: the platform shows a
+command as sent once it is acknowledged. A command the platform sends again after a dropped
+connection is handled once.
+
 ### Renewal and reconnecting
 
 Call `device.renew_if_due()` from the main loop. A renewed credential is stored, and the session
