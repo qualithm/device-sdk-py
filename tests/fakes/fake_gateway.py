@@ -13,7 +13,7 @@ refuse = None
 #: The property bytes of every CONNACK.
 connack = b""
 #: The reason code of every SUBACK.
-suback = 0
+suback = 1
 #: What follows the packet id in every PUBACK: nothing, or a reason code and its properties.
 puback = b""
 
@@ -46,6 +46,8 @@ class Connection:
         self.published = []
         self.subscribed = []
         self.msg_ids = []
+        #: The packet id of each message the client acknowledged.
+        self.acknowledged = []
         self.pings = 0
         self.disconnected = False
         #: Whether the next packets get no answer.
@@ -57,9 +59,11 @@ class Connection:
     def ssl(self):
         return self.sock.wrapped[0]
 
-    def deliver(self, topic, payload, props=b""):
-        """Send the client a message."""
-        self.sock.feed(packet(0x30, text(topic.encode()) + properties(props) + payload))
+    def deliver(self, topic, payload, props=b"", packet_id=None):
+        """Send the client a message, at QoS 1 when it has a packet id."""
+        named = b"" if packet_id is None else packet_id.to_bytes(2, "big")
+        body = text(topic.encode()) + named + properties(props) + payload
+        self.sock.feed(packet(0x32 if named else 0x30, body))
 
     def receive(self, data):
         self._pending += data
@@ -83,7 +87,7 @@ class Connection:
             if answer and not self.silent:
                 self.sock.feed(answer)
 
-    def _handle(self, first, body):
+    def _handle(self, first, body):  # noqa: PLR0911 -- one return per packet type
         if first == 0x10:
             return self._connect(body)
         if first == 0x30:
@@ -102,9 +106,13 @@ class Connection:
             self.msg_ids.append(value[2:].decode())
             self.published.append((body[2:at].decode(), body[at + 3 + length :]))
             return packet(0x40, body[at : at + 2] + puback)
+        if first == 0x40:
+            assert len(body) == 2, "an acknowledgement with more than a packet id"
+            self.acknowledged.append(int.from_bytes(body, "big"))
+            return b""
         if first == 0x82:
             size = int.from_bytes(body[3:5], "big")
-            assert body[2] == 0 and body[5 + size :] == b"\x00", "not one filter at QoS 0"
+            assert body[2] == 0 and body[5 + size :] == b"\x01", "not one filter at QoS 1"
             self.subscribed.append(body[5 : 5 + size].decode())
             return packet(0x90, body[:2] + properties(b"") + bytes([suback]))
         if first == 0xC0:
@@ -140,7 +148,7 @@ def reset():
     global refuse, connack, suback, puback  # noqa: PLW0603 -- module state a test scripts
     refuse = None
     connack = b""
-    suback = 0
+    suback = 1
     puback = b""
     connections.clear()
     fake_socket.servers[PORT] = Connection
