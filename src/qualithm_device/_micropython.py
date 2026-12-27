@@ -148,6 +148,7 @@ class Transport:
         self._cadata = cadata
         self._timeout_s = timeout_s
         self._now = time.time if now is None else now
+        self._commands: list[bytes] = []
 
     def _dial(
         self, host: str, port: int, key_pem: "str | None", cert_pem: "str | None"
@@ -243,7 +244,7 @@ class Transport:
                 the connection.
         """
         sock, stream = self._dial(host, port, key_pem, cert_pem)
-        session = Session(stream, sock, self._timeout_s, keepalive_s, self._now)
+        session = Session(stream, sock, self._timeout_s, keepalive_s, self._now, self._commands)
         try:
             session.connect(client_id, username, password)
         except OSError as err:

@@ -14,12 +14,18 @@ PROPERTIES = (
 )
 
 
+def command(command_id):
+    """The properties of a command: a user property of the gateway's, then its id."""
+    value = command_id.encode()
+    return b"\x26\x00\x01k\x00\x01v\x26\x00\x0acommand-id\x00" + bytes([len(value)]) + value
+
+
 class SessionTest(PicoCase):
     def open(self, keepalive_s=60, connack=b""):
         self.now = [0]
         fake_gateway.connack = connack
-        transport = pico.Transport(now=lambda: self.now[0])
-        session = transport.open("gw", 8883, "d", "d", "t", None, None, keepalive_s)
+        self.transport = pico.Transport(now=lambda: self.now[0])
+        session = self.transport.open("gw", 8883, "d", "d", "t", None, None, keepalive_s)
         return session, fake_gateway.connections[-1]
 
     def test_reads_the_largest_payload_past_every_other_property(self):
@@ -92,6 +98,70 @@ class SessionTest(PicoCase):
 
         session.subscribe("command/+")
 
+        self.assertEqual(session.poll(), [("command/power", b"{}")])
+
+    def test_acknowledges_a_command_as_it_hands_it_over(self):
+        session, client = self.open()
+        client.deliver("command/power", b'{"value": true}', command("cmd_1"), 7)
+        client.deliver("command/reboot", b"{}", b"", 8)
+
+        self.assertEqual(client.acknowledged, [])
+        self.assertEqual(
+            session.poll(), [("command/power", b'{"value": true}'), ("command/reboot", b"{}")]
+        )
+        self.assertEqual(client.acknowledged, [7, 8])
+
+    def test_takes_a_command_while_a_publish_waits_for_its_answer(self):
+        session, client = self.open()
+        # Its packet id is the one the publish is about to use, which the two sides number apart.
+        client.deliver("command/power", b"{}", command("cmd_1"), 1)
+        fake_gateway.puback = b"\x97"
+
+        with self.assertRaises(PublishRefusedError):
+            session.publish("telemetry", b"{}", "id-1")
+        self.assertEqual(session.poll(), [("command/power", b"{}")])
+        self.assertEqual(client.acknowledged, [1])
+
+    def test_drops_a_command_that_comes_again_on_a_new_session(self):
+        session, client = self.open()
+        client.deliver("command/power", b"{}", command("cmd_1"), 1)
+        self.assertEqual(len(session.poll()), 1)
+
+        again = self.transport.open("gw", 8883, "d", "d", "t", None, None, 60)
+        client = fake_gateway.connections[-1]
+        client.deliver("command/power", b"{}", command("cmd_1"), 1)
+        client.deliver("command/power", b"{}", command("cmd_2"), 2)
+        self.assertEqual(again.poll(), [("command/power", b"{}")])
+        self.assertEqual(client.acknowledged, [1, 2])
+
+        # Past the ids a device remembers, the oldest is forgotten.
+        for number in range(3, 19):
+            client.deliver("command/power", b"{}", command("cmd_%d" % number), number)
+        self.assertEqual(len(again.poll()), 16)
+        client.deliver("command/power", b"{}", command("cmd_18"), 19)
+        client.deliver("command/power", b"{}", command("cmd_2"), 20)
+        self.assertEqual(len(again.poll()), 1)
+
+    def test_leaves_a_command_lost_with_the_connection_unacknowledged(self):
+        session, client = self.open()
+        client.deliver("command/power", b"{}", command("cmd_1"), 1)
+        client.sock.feed(b"\xe0\x01\x8b")  # the gateway shuts down
+        with self.assertRaises(OSError):
+            session.poll()
+        self.assertEqual(client.acknowledged, [])
+
+        again = self.transport.open("gw", 8883, "d", "d", "t", None, None, 60)
+        fake_gateway.connections[-1].deliver("command/power", b"{}", command("cmd_1"), 1)
+        self.assertEqual(again.poll(), [("command/power", b"{}")])
+
+    def test_hands_over_a_command_it_could_not_acknowledge(self):
+        session, client = self.open()
+        client.deliver("command/power", b"{}", command("cmd_1"), 1)
+
+        def fail(first, head, payload=b""):
+            raise OSError(-1)
+
+        session._send = fail
         self.assertEqual(session.poll(), [("command/power", b"{}")])
 
     def test_pings_once_half_the_keepalive_is_spent(self):

@@ -53,6 +53,11 @@ _SIZES = {
 #: The properties whose value carries its own length.
 _TEXTS = (0x03, 0x08, 0x09, 0x12, 0x15, 0x16, 0x1A, 0x1C, 0x1F)
 
+#: The user property that names a command.
+_COMMAND_ID = b"command-id"
+#: How many commands a device remembers: more than the platform has in retry for one device.
+_COMMANDS_KEPT = 16
+
 _MAX_PACKET_ID = 65535
 _MAX_KEEP_ALIVE_S = 65535
 
@@ -103,7 +108,7 @@ def _uint(data: bytes, at: int, size: int) -> int:
 
 
 def _properties(data: bytes, at: int) -> "tuple[dict[int, int | bytes], int]":
-    """The property block at `at`, without its user properties, and where it ends."""
+    """The property block at `at`, with a command's id as its only user property, and its end."""
     found: dict[int, int | bytes] = {}
     size = shift = 0
     while True:
@@ -118,8 +123,12 @@ def _properties(data: bytes, at: int) -> "tuple[dict[int, int | bytes], int]":
         key = data[at]
         at += 1
         if key == _USER_PROPERTY:
-            at += 2 + _uint(data, at, 2)
-            at += 2 + _uint(data, at, 2)
+            name = at + 2
+            at = name + _uint(data, at, 2)
+            value = at + 2
+            if data[name:at] == _COMMAND_ID:
+                found[key] = data[value : value + _uint(data, at, 2)]
+            at = value + _uint(data, at, 2)
         elif key in _TEXTS:
             size = _uint(data, at, 2)
             found[key] = data[at + 2 : at + 2 + size]
@@ -166,13 +175,14 @@ class Session:
         max_packet_size: The largest payload the gateway accepts, or None when it named none.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913, PLR0917 -- only `Transport.open` calls it
         self,
         stream: "Stream",
         sock: "Socket",
         timeout_s: int,
         keepalive_s: int,
         now: "Callable[[], float]",
+        commands: "list[bytes]",
     ) -> None:
         """Take over a TLS stream; use `Transport.open` rather than calling this.
 
@@ -182,6 +192,8 @@ class Session:
             timeout_s: How long a read or write waits on the network.
             keepalive_s: The keep-alive interval to ask for; 0 for none.
             now: The clock, in Unix seconds.
+            commands: The ids of the last commands polled, which outlives the session: the platform
+                sends a command again on a new one when it saw no acknowledgement.
         """
         self.max_packet_size: int | None = None
         self._stream = stream
@@ -191,7 +203,9 @@ class Session:
         self._now = now
         self._last_sent = now()
         self._packet_id = 0
-        self._inbound: list[tuple[str, bytes]] = []
+        self._commands = commands
+        #: Each message, with the packet id to acknowledge and the command id, or empty for none.
+        self._inbound: list[tuple[str, bytes, bytes, bytes]] = []
 
     def connect(self, client_id: str, username: "str | None", password: "str | None") -> None:
         """Open the MQTT session, keeping no state from an earlier one.
@@ -262,7 +276,7 @@ class Session:
             raise PublishRefusedError(code, reason)
 
     def subscribe(self, topic_filter: str) -> None:
-        """Subscribe at QoS 0 and wait for the gateway's acknowledgement.
+        """Subscribe at QoS 1 and wait for the gateway's acknowledgement.
 
         Args:
             topic_filter: The device-relative filter.
@@ -271,7 +285,7 @@ class Session:
             OSError: The connection failed, or the gateway refused the subscription.
         """
         packet_id = self._next_packet_id()
-        self._send(0x82, packet_id + b"\x00" + _text(topic_filter) + b"\x00")
+        self._send(0x82, packet_id + b"\x00" + _text(topic_filter) + b"\x01")
         body = self._answer(_SUBACK)
         try:
             _, at = _properties(body, 2)
@@ -286,6 +300,9 @@ class Session:
 
     def poll(self) -> "list[tuple[str, bytes]]":
         """Ping when the keep-alive is half spent, then read every message waiting.
+
+        A message is acknowledged only here, as it is handed over: one lost with the connection
+        before that comes again. A command that comes again after it was handed over is dropped.
 
         Returns:
             The (topic, payload) pairs received since the last poll.
@@ -307,8 +324,22 @@ class Session:
             if not first:
                 raise OSError("the gateway closed the connection")
             self._take(first[0])
-        messages = self._inbound
+        inbound = self._inbound
         self._inbound = []
+        messages: list[tuple[str, bytes]] = []
+        for topic, payload, packet_id, command_id in inbound:
+            if packet_id:
+                try:  # noqa: SIM105 -- MicroPython has no contextlib
+                    self._send(0x40, packet_id)
+                except OSError:
+                    # The message is here all the same; the next read finds the connection gone.
+                    pass
+            if command_id:
+                if command_id in self._commands:
+                    continue
+                self._commands.append(command_id)
+                del self._commands[:-_COMMANDS_KEPT]
+            messages.append((topic, payload))
         return messages
 
     def close(self) -> None:
@@ -371,10 +402,22 @@ class Session:
             return body
         try:
             if got == _PUBLISH:
-                # Every subscription is at QoS 0, so there is no packet id to skip or acknowledge.
                 at = 2 + _uint(body, 0, 2)
-                _, end = _properties(body, at)
-                self._inbound.append((body[2:at].decode(), body[end:]))
+                topic = body[2:at].decode()
+                packet_id = b""
+                if first & 0x06:
+                    packet_id = body[at : at + 2]
+                    at += 2
+                properties, end = _properties(body, at)
+                command_id = properties.get(_USER_PROPERTY)
+                self._inbound.append(
+                    (
+                        topic,
+                        body[end:],
+                        packet_id,
+                        command_id if isinstance(command_id, bytes) else b"",
+                    )
+                )
                 return None
             reason = _reason(body[0], body, 1) if got == _DISCONNECT and body else ""
         except (IndexError, ValueError) as err:
