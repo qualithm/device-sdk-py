@@ -230,8 +230,8 @@ code.
 
 `board.start` uses the `pico` adapters on a Pico, the `esp32` adapters on an ESP32 and the `virtual`
 adapters anywhere else. The virtual device tells the platform it is virtual when it claims. It
-stores its credential in `qualithm-credential.json`, next to the setup file. Anyone who can read
-that directory can read the credential. Every minute it sends its uptime, free memory, firmware
+stores its credential in `qualithm-credential.json`, next to the setup file, readable only by your
+user account. On Windows, anyone who can read that directory can read the credential. Every minute it sends its uptime, free memory, firmware
 version and a stand-in chip temperature that swings around 25 °C.
 
 ## Quick Start
