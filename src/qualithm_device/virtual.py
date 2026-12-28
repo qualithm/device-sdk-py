@@ -11,8 +11,8 @@ writes in the working directory and connects, declaring `system_info`'s sensors:
 
 The host's network stands in for Wi-Fi and its clock is already set, so there is no join step.
 `chip_temperature_c` is a stand-in: a slow swing around 25 °C, so a chart has something to show.
-The credential is a file in the working directory, readable by anyone who can read that
-directory.
+The credential is a file in the working directory that only its owner can read, except on
+Windows, where anyone who can read the directory can read it.
 """
 
 import gc
@@ -24,7 +24,8 @@ import time
 from qualithm_device._device import DEFAULT_BUFFER_BYTES, DEFAULT_KEEPALIVE_S
 from qualithm_device._device import connect as _connect
 from qualithm_device._errors import QualithmDeviceError
-from qualithm_device._micropython import FlashStore, Transport
+from qualithm_device._micropython import FlashStore as _FlashStore
+from qualithm_device._micropython import Transport
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
@@ -169,6 +170,45 @@ def connect(  # noqa: PLR0913 -- the core connect()'s options, by keyword
         now=time.time,
         virtual=True,
     )
+
+
+def _shell(command: str, path: str) -> None:
+    # MicroPython's `os` can't set a file's mode, so the host's shell does. Windows has no modes. A
+    # command that fails leaves the file as readable as its directory, and the credential usable.
+    if sys.platform != "win32":
+        quoted = "'" + path.replace("'", "'\\''") + "'"
+        # MicroPython has no subprocess.
+        os.system(command + " " + quoted)  # noqa: S605 # pyright: ignore[reportDeprecated]
+
+
+class FlashStore(_FlashStore):
+    """The credential as a JSON file on the host, readable only by its owner.
+
+    On Windows the file is as readable as its directory.
+    """
+
+    def load(self) -> "dict[str, object] | None":
+        """The stored credential, limiting an existing file to its owner.
+
+        Returns:
+            The credential, or None when nothing is stored yet.
+        """
+        data = super().load()
+        if data is not None and os.stat(self._path)[0] & 0o077:
+            _shell("chmod 600 --", self._path)
+        return data
+
+    def save(self, credential: "dict[str, object]") -> None:
+        """Replace the stored credential.
+
+        Args:
+            credential: The credential, as `Credential.to_dict()` makes it.
+        """
+        # An empty file made private first keeps its mode when the save writes to it. One left by a
+        # crash would keep its own mode, so remove it.
+        _shell("rm -f --", self._temp)
+        _shell("umask 077; : >", self._temp)
+        super().save(credential)
 
 
 def read_setup(path: str = DEFAULT_SETUP_PATH) -> "dict[str, object]":
