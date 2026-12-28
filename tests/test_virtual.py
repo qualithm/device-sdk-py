@@ -33,6 +33,12 @@ def claim_body():
     return json.loads(request.split(b"\r\n\r\n", 1)[1])
 
 
+class Windows:
+    """`sys` on a host with no file modes."""
+
+    platform = "win32"
+
+
 class VirtualCase(NetCase):
     """Patches the virtual device's clock and memory, and clears its files."""
 
@@ -136,6 +142,48 @@ class ConnectTest(VirtualCase):
             virtual.DEFAULT_STORE_PATH = saved
 
         self.assertIsNotNone(self.store().load())
+
+
+class FlashStoreTest(VirtualCase):
+    def shared(self, path=STORE_PATH):
+        # The bits that let the file's group or other accounts in.
+        return os.stat(path)[0] & 0o077
+
+    def test_saves_a_file_only_its_owner_can_read(self):
+        self.store().save({"token": "t"})
+        self.assertEqual(self.shared(), 0)
+        self.assertEqual(self.store().load(), {"token": "t"})
+
+    def test_does_not_reuse_a_temporary_file_left_by_a_crash(self):
+        with open(STORE_PATH + ".tmp", "w") as file:
+            file.write("{")
+        virtual._shell("chmod 644 --", STORE_PATH + ".tmp")
+        self.store().save({"token": "t"})
+        self.assertEqual(self.shared(), 0)
+
+    def test_limits_an_existing_file_to_its_owner_when_it_loads_it(self):
+        self.store().save({"token": "t"})
+        virtual._shell("chmod 644 --", STORE_PATH)
+        self.assertEqual(self.store().load(), {"token": "t"})
+        self.assertEqual(self.shared(), 0)
+
+    def test_quotes_the_path_for_the_shell(self):
+        path = STORE_PATH + " it's $(HOME)"
+        store = virtual.FlashStore(path)
+        try:
+            store.save({"token": "t"})
+            self.assertEqual(self.shared(path), 0)
+        finally:
+            store.clear()
+
+    def test_still_saves_on_windows(self):
+        saved = virtual.sys
+        virtual.sys = Windows
+        try:
+            self.store().save({"token": "t"})
+            self.assertEqual(self.store().load(), {"token": "t"})
+        finally:
+            virtual.sys = saved
 
 
 class ReadSetupTest(VirtualCase):
