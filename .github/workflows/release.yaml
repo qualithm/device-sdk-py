@@ -656,8 +656,9 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" "$asset" "$asset.sha256" --clobber
 
   # The release's parts list (SBOM), attached to it as <repo>-<version>.cdx.json: the packages the
-  # tag's lock files name, less tests, examples and development-only ones. It reads the checkout, not
-  # the built files, so what a build adds from elsewhere isn't in it.
+  # tag's lock files name, less tests, examples and development-only ones, and the runtime the build
+  # puts inside the product. It reads the checkout, not the built files, so anything else a build adds
+  # from elsewhere isn't in it.
   sbom:
     name: Parts list (SBOM)
     needs: github-release
@@ -691,6 +692,9 @@ jobs:
           # A package the list must name, so a lock file the scanner stops reading fails here
           # instead of attaching an empty list. Empty for a product that uses no packages.
           EXPECT: "qualithm-device"
+          # The runtime inside the product, `name@version`. `dotnet` alone means the one that comes
+          # with the SDK in global.json. Empty for a product that carries none.
+          RUNTIME: ""
         run: |
           set -euo pipefail
           product="${GITHUB_REPOSITORY#*/}"
@@ -704,7 +708,33 @@ jobs:
           jq --arg name "$product" --arg version "$version" \
             '.metadata.component.name = $name | .metadata.component.version = $version
               | (.components[]? | select(.name == "")) |= (.name = $name | .version = $version)' \
-            "$RUNNER_TEMP/scanned.json" > "$file"
+            "$RUNNER_TEMP/scanned.json" > "$RUNNER_TEMP/named.json"
+          runtime="${RUNTIME#*@}"
+          case "$RUNTIME" in
+            "") ;;
+            bun@*) purl="pkg:github/oven-sh/bun@bun-v$runtime" ;;
+            go@*) purl="pkg:golang/stdlib@$runtime" ;;
+            dotnet)
+              sdk="$(jq -er .sdk.version global.json)"
+              channel="${sdk%.*}"
+              runtime="$(curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
+                "https://builds.dotnet.microsoft.com/dotnet/release-metadata/$channel/releases.json" |
+                jq -er --arg sdk "$sdk" 'first(.releases[]
+                  | select(any(.sdks[]?; .version == $sdk) or .sdk.version == $sdk)).runtime.version')"
+              purl="pkg:nuget/Microsoft.NETCore.App.Runtime@$runtime"
+              ;;
+            *)
+              echo "::error::no parts entry for the runtime $RUNTIME"
+              exit 1
+              ;;
+          esac
+          # Listed as what the product is built on: under its own entry in the dependency graph.
+          jq --arg name "${RUNTIME%%@*}" --arg version "$runtime" --arg purl "${purl:-}" \
+            'if $purl == "" then . else
+              .metadata.component["bom-ref"] as $root
+              | .components += [{"bom-ref": $purl, type: "platform", name: $name, version: $version, purl: $purl}]
+              | (.dependencies[]? | select(.ref == $root) | .dependsOn) |= ((. // []) + [$purl])
+            end' "$RUNNER_TEMP/named.json" > "$file"
           if [[ -n "$EXPECT" ]] && ! jq -e --arg expect "$EXPECT" \
             'any(.components[]?; ([.group, .name] | map(select(. != null and . != "")) | join("/")) == $expect)' \
             "$file" > /dev/null; then
