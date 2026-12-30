@@ -13,7 +13,7 @@ first try:
 bash .claude/checks/images.sh
 uv run --locked ruff check            # `uv run --locked ruff check --fix` fixes what it can
 uv run --locked ruff format --check   # `uv run --locked ruff format` rewrites the files
-uv run --no-project --with pyyaml env -u VIRTUAL_ENV python .claude/checks/ci-jobs.py --skip-ci-only lint typecheck coverage micropython
+python3 .claude/checks/ci-jobs.py --skip-ci-only lint typecheck coverage micropython
 ```
 
 `--locked` fails when `uv.lock` no longer matches `pyproject.toml`, as CI's `uv sync --locked` does:
