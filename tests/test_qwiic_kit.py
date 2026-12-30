@@ -10,6 +10,7 @@ sys.path.append("examples")
 import qwiic_kit
 from ssd1306 import SSD1306_I2C
 
+from qualithm_device import CredentialError, GatewayError
 from qualithm_device._capability import build_manifest
 
 STATUS = 0x03
@@ -218,6 +219,33 @@ class QwiicKitTest(unittest.TestCase):
         self.assertEqual(bus.memory[0x20], b"\x57")
         self.assertEqual(device.readings[-1]["accel_x"], 1.0)
         self.assertEqual(device.readings[-1]["moves"], 0)
+
+    def _run_until(self, error):
+        """Run the example on a board whose start fails, and say how it ended."""
+
+        class Machine:
+            Pin = staticmethod(lambda pin: pin)
+            I2C = staticmethod(lambda bus, sda, scl: Bus())
+
+        def start(capabilities):
+            raise error
+
+        saved = qwiic_kit.machine, qwiic_kit.board.start
+        qwiic_kit.machine, qwiic_kit.board.start = Machine, start
+        try:
+            qwiic_kit.main()
+        except SystemExit:
+            return "started again"
+        finally:
+            qwiic_kit.machine, qwiic_kit.board.start = saved
+        return "stopped"
+
+    def test_a_refused_credential_stops_at_the_prompt(self):
+        # MicroPython answers sys.exit in main.py by running it again.
+        self.assertEqual(self._run_until(CredentialError("no longer accepted")), "stopped")
+
+    def test_a_gateway_that_is_away_starts_the_board_again(self):
+        self.assertEqual(self._run_until(GatewayError("couldn't connect")), "started again")
 
 
 if __name__ == "__main__":

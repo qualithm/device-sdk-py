@@ -18,6 +18,10 @@ uvx mpremote mip install ssd1306
 uvx mpremote run examples/qwiic_kit.py
 ```
 
+Saved as `main.py`, it starts again after an error, so a board that boots before your Wi-Fi is back
+still connects. When its device was deleted or its credential revoked, it prints the error and stops
+at the prompt instead: run `qualithm deploy` to claim the board again.
+
 It uses whichever of these modules it finds:
 
 | Module                         | Sends                           | Takes                    | Driver                          |
