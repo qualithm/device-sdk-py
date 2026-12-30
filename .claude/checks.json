@@ -17,7 +17,7 @@
       "dir": "."
     },
     {
-      "run": "uv run --no-project --with pyyaml env -u VIRTUAL_ENV python .claude/checks/ci-jobs.py --skip-ci-only lint typecheck coverage micropython",
+      "run": "python3 .claude/checks/ci-jobs.py --skip-ci-only lint typecheck coverage micropython",
       "timeout": "30m",
       "dir": "."
     }
