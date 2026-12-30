@@ -6,7 +6,7 @@ import time
 
 import machine
 
-from qualithm_device import QualithmDeviceError, board
+from qualithm_device import CredentialError, QualithmDeviceError, board
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
@@ -311,8 +311,13 @@ def main() -> None:
                 time.sleep(SAMPLE_S)
     except KeyboardInterrupt:
         print("stopped")
+    except CredentialError as err:
+        # Trying again can't help: the board stays at the prompt until it is claimed again.
+        print("error:", err)
     except QualithmDeviceError as err:
         print("error:", err)
+        # As main.py, this starts the board again, which gets it past Wi-Fi or a gateway that was
+        # away for a while.
         sys.exit(1)
 
 
