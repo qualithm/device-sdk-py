@@ -49,16 +49,17 @@ from a path relative to the repo root. No network in unit tests.
 
 A behavior change carries tests covering its new lines (the 80% gate measures `src/` on CPython).
 Add dependencies with `uv add` so `uv.lock` changes with `pyproject.toml`, and justify each runtime
-dependency: the core takes none a board can't install.
+dependency: the core takes none a board can't install. Update the README and docs text the change
+makes wrong.
 
 ## Generated files
 
 dx writes `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.github/actions/refresh-pr/`,
 `.github/actions/report-scan-failure/`, `.github/micropython-package`, `tests/wire/README.md`,
-`tests/wire/broker.json`, `tests/wire/capabilities.json`, `tests/wire/claim.json`,
-`tests/wire/command.json`, `tests/wire/credential.json`, `tests/wire/enroll.json`,
-`tests/wire/renew.json`, and the workflows `audit.yaml`, `ci.yaml`, `pr-citations.yaml`,
-`refresh-pr.yaml`, `release.yaml`, `sync-branches.yaml` and `tag-on-release.yaml`: change the
-template in `qualithm/dx` and sync, never the copy here.
+`tests/wire/api-url.json`, `tests/wire/broker.json`, `tests/wire/capabilities.json`,
+`tests/wire/claim.json`, `tests/wire/command.json`, `tests/wire/credential.json`,
+`tests/wire/enroll.json`, `tests/wire/renew.json`, and the workflows `audit.yaml`, `ci.yaml`,
+`pr-citations.yaml`, `refresh-pr.yaml`, `release.yaml`, `sync-branches.yaml` and
+`tag-on-release.yaml`: change the template in `qualithm/dx` and sync, never the copy here.
 
 Required checks: `CI Required`, `PR Title`, `Decision Citations`.
