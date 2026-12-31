@@ -14,7 +14,7 @@ from qualithm_device import (
     connect,
 )
 from qualithm_device._backoff import REFUSED_FLOOR_MS
-from qualithm_device._device import READING_OVERHEAD_BYTES, _batch_body, _batch_size
+from qualithm_device._device import READING_OVERHEAD_BYTES, RENEW_SPREAD_S, _batch_body, _batch_size
 from qualithm_device._time import format_iso
 
 URL = "https://api.example.com"
@@ -24,6 +24,7 @@ CHECK = "/v1/provision/credential"
 T0 = 1767225600
 #: An 11-minute credential, as the dev proof mints.
 LIFETIME_S = 660
+DAY_S = 86400
 TEMPERATURE = {"key": "temperature", "type": "sensor", "metric": "temperature", "unit": "celsius"}
 POWER = {"key": "power", "type": "onoff"}
 
@@ -429,6 +430,202 @@ class QuickStartTest(unittest.TestCase):
             self.gateway.requested_at, [start, start + 900, start + 1800, start + 2700]
         )
         self.assertEqual(self.device.credential.token, "qm_dsk_0")
+
+
+class DailyRenewalTest(unittest.TestCase):
+    """A device on the platform's 30-day credential."""
+
+    def setUp(self):
+        self.clock = Clock(T0)
+        self.gateway = Gateway(self.clock)
+        self.gateway.lifetime_s = 30 * DAY_S
+        self.gateway.expiry["qm_dsk_0"] = T0 + 30 * DAY_S
+        stored = credential()
+        stored["expiresAt"] = format_iso(T0 + 30 * DAY_S)
+        self.store = MemoryStore(stored)
+
+    def start(self, store=None):
+        return connect(
+            URL,
+            self.gateway,
+            store or self.store,
+            capabilities=[TEMPERATURE],
+            broker_host="gw",
+            now=self.clock,
+        )
+
+    def stored_token(self):
+        saved = self.store.load()
+        assert saved is not None
+        return saved["token"]
+
+    def passwords(self):
+        return [opened["password"] for opened in self.gateway.opened]
+
+    def loop(self, device, seconds, step=600):
+        """Run the README's loop for `seconds`, taking a reading every `step`."""
+        taken = 0
+        for _ in range(seconds // step):
+            self.clock.seconds += step
+            device.publish_reading({"temperature": taken})
+            device.poll()
+            device.renew_if_due()
+            taken += 1
+        return taken
+
+    def stored_readings(self):
+        found = 0
+        for session in self.gateway.sessions:
+            for topic, payload in session.published:
+                if topic == "telemetry":
+                    found += len(json.loads(payload.decode()).get("readings", [0]))
+        return found
+
+    def test_renews_every_day_and_keeps_every_reading(self):
+        device = self.start()
+        taken = self.loop(device, 10 * DAY_S)
+        gaps = [
+            later - earlier
+            for earlier, later in zip([T0] + self.gateway.requested_at, self.gateway.requested_at)  # noqa: B905, RUF005 -- MicroPython
+        ]
+        self.assertTrue(8 <= len(gaps) <= 10)
+        self.assertTrue(all(DAY_S <= gap <= DAY_S + RENEW_SPREAD_S + 600 for gap in gaps))
+        self.assertEqual(self.stored_readings(), taken)
+        self.assertEqual(self.stored_token(), device.credential.token)
+
+    def test_comes_back_by_itself_after_25_days(self):
+        self.start().close()
+        self.clock.seconds += 25 * DAY_S
+        device = self.start()
+        device.publish_reading({"temperature": 1})
+        # Past two thirds of the lifetime, it renews first.
+        self.assertEqual(self.passwords(), ["qm_dsk_0", "qm_dsk_1"])
+        self.assertEqual(self.stored_readings(), 1)
+
+    def test_connects_first_with_days_left_then_spreads_renewing(self):
+        self.clock.seconds += 5 * DAY_S
+        device = self.start()
+        self.assertEqual(self.gateway.requests, [])
+        self.assertTrue(self.clock() <= device._renew_after < self.clock() + RENEW_SPREAD_S)
+        device._renew_after = self.clock() + 3600
+        self.loop(device, 3600 - 600)
+        self.assertEqual(self.gateway.requests, [])
+        self.loop(device, 600)
+        self.assertEqual(len(self.gateway.requests), 1)
+
+    def test_a_running_device_back_from_an_outage_connects_first(self):
+        device = self.start()
+        self.gateway.sessions[-1].fail = True
+        self.clock.seconds += 5 * DAY_S
+        device.poll()
+        self.assertEqual(self.gateway.requests, [])
+        self.assertEqual(self.passwords(), ["qm_dsk_0", "qm_dsk_0"])
+        self.assertTrue(device._renew_after < self.clock() + RENEW_SPREAD_S)
+
+    def test_never_spreads_past_two_thirds_of_the_lifetime(self):
+        self.clock.seconds += 20 * DAY_S - 60
+        device = self.start()
+        self.assertTrue(device._renew_after <= T0 + 20 * DAY_S)
+
+    def test_a_failed_renewal_waits_15_minutes(self):
+        device = self.start()
+        self.gateway.renews = False
+        self.clock.seconds += DAY_S + RENEW_SPREAD_S
+        for _ in range(30):
+            device.renew_if_due()
+            self.clock.seconds += 60
+        self.assertEqual(len(self.gateway.requests), 2)
+        self.assertIsNotNone(device.renew_error)
+
+    def test_never_uses_a_renewed_credential_the_store_damaged(self):
+        for damage in (lambda _: None, lambda saved: dict(saved, token="qm_"), self.unreadable):
+            self.setUp()
+            store = DamagingStore(self.store.credential, damage)
+            device = self.start(store)
+            self.clock.seconds += DAY_S + RENEW_SPREAD_S
+            self.assertFalse(device.renew_if_due())
+            device.publish_reading({"temperature": 1})
+            self.assertEqual(self.passwords(), ["qm_dsk_0"])
+            self.assertIn("did not keep the renewed credential", str(device.renew_error))
+            assert store.credential is not None
+            self.assertEqual(store.credential["token"], "qm_dsk_0")
+
+    def unreadable(self, _):
+        raise CredentialError("the stored credential is not JSON")
+
+    def renewed(self, refusals):
+        """A device that has just renewed, the gateway refusing its next `refusals` sessions."""
+        device = self.start()
+        self.clock.seconds += DAY_S + RENEW_SPREAD_S
+        self.gateway.limit_refusals = refusals
+        self.assertTrue(device.renew_if_due())
+        self.assertEqual(self.stored_token(), "qm_dsk_1")
+        return device
+
+    def test_gets_back_in_with_the_old_credential_when_the_new_one_is_refused(self):
+        device = self.renewed(refusals=1)
+        self.loop(device, 600, step=60)
+        self.assertEqual(self.passwords(), ["qm_dsk_0", "qm_dsk_0"])
+        self.assertEqual(self.stored_readings(), 10)
+        self.assertEqual(self.stored_token(), "qm_dsk_0")
+        # And it renews again later.
+        self.loop(device, 900, step=60)
+        self.assertEqual(self.passwords()[-1], "qm_dsk_2")
+        self.assertEqual(self.stored_token(), "qm_dsk_2")
+
+    def test_returns_to_the_new_credential_when_the_old_one_is_refused_too(self):
+        device = self.renewed(refusals=2)
+        self.loop(device, 1200, step=60)
+        self.assertEqual(self.passwords(), ["qm_dsk_0", "qm_dsk_1"])
+        self.assertEqual(self.stored_token(), "qm_dsk_1")
+        self.assertEqual(self.stored_readings(), 20)
+
+    def test_keeps_the_new_credential_when_its_first_link_drops(self):
+        device = self.renewed(refusals=0)
+        self.gateway.sessions[-1].fail = True
+        self.gateway.refusals = 2
+        self.loop(device, 600, step=60)
+        self.assertEqual(self.passwords(), ["qm_dsk_0", "qm_dsk_1", "qm_dsk_1"])
+
+    def test_goes_back_to_the_new_credential_once_the_old_one_expires(self):
+        device = self.renewed(refusals=1)
+        device.credential.expires_at = format_iso(self.clock())
+        self.clock.seconds += 600
+        device.poll()
+        self.assertEqual(self.passwords(), ["qm_dsk_0", "qm_dsk_1"])
+
+    def test_a_start_whose_renewed_credential_is_refused_uses_the_old_one(self):
+        self.clock.seconds += 25 * DAY_S
+        self.gateway.limit_refusals = 1
+        device = self.start()
+        self.assertEqual(self.passwords(), ["qm_dsk_0"])
+        self.assertEqual(self.stored_token(), "qm_dsk_0")
+        self.assertFalse(device.renew_if_due())
+        self.clock.seconds += 900
+        self.assertTrue(device.renew_if_due())
+        self.assertEqual(self.passwords()[-1], "qm_dsk_2")
+
+    def test_a_start_that_refuses_both_keeps_the_renewed_one_stored(self):
+        self.clock.seconds += 25 * DAY_S
+        self.gateway.limit_refusals = 2
+        with self.assertRaises(GatewayRefusedError):
+            self.start()
+        self.assertEqual(self.stored_token(), "qm_dsk_1")
+
+
+class DamagingStore(MemoryStore):
+    """A store that damages every credential but the first when it is read back."""
+
+    def __init__(self, credential, damage):
+        super().__init__(credential)
+        self.first = credential["token"]
+        self.damage = damage
+
+    def load(self):
+        saved = self.credential
+        if saved is None or saved["token"] == self.first:
+            return saved
+        return self.damage(saved)
 
 
 class OfflineCase(unittest.TestCase):

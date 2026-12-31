@@ -18,6 +18,8 @@ from qualithm_device import (
     resolve_broker,
 )
 from qualithm_device import connect as connect_with
+from qualithm_device._device import RENEW_SPREAD_S, _overdue
+from qualithm_device._time import parse_iso
 
 URL = "https://api.example.com"
 ZONE_API = "https://api.test-sg-sin-a.qualithm.com"
@@ -27,6 +29,7 @@ JAN_1_2026 = 1767225600
 JAN_21_2026 = 1768953600
 FEB_1_2026 = 1769904000
 MAR_1_2026 = 1772323200
+DAY_S = 86400
 
 TEMPERATURE = {"key": "temperature", "type": "sensor", "metric": "temperature", "unit": "celsius"}
 
@@ -451,10 +454,37 @@ class ApiChoiceTest(unittest.TestCase):
 
 
 class RenewDueTest(unittest.TestCase):
-    def test_renews_two_thirds_through_the_lifetime(self):
+    def due_after(self, credential, issued):
+        """How many seconds after `issued` the credential first renews."""
+        low, high = 0, 40 * DAY_S
+        while low < high:
+            middle = (low + high) // 2
+            if renew_due(credential, issued + middle):
+                high = middle
+            else:
+                low = middle + 1
+        return low
+
+    def test_renews_daily_plus_a_share_of_three_hours(self):
         credential = Credential.from_dict(wire("renew")["token"]["current"])
-        self.assertFalse(renew_due(credential, JAN_21_2026 - 1))
-        self.assertTrue(renew_due(credential, JAN_21_2026))
+        issued = int(parse_iso(credential.issued_at))
+        waits = []
+        for number in range(200):
+            credential.device_id = "dvc_%d" % number
+            waits.append(self.due_after(credential, issued) - DAY_S)
+        self.assertTrue(min(waits) >= 0)
+        self.assertTrue(max(waits) < RENEW_SPREAD_S)
+        # Spread over the three hours, not bunched: each hour gets a fair part of the fleet.
+        for hour in range(3):
+            self.assertTrue(len([wait for wait in waits if wait // 3600 == hour]) > 40)
+        # The same share each time it is asked.
+        self.assertEqual(self.due_after(credential, issued) - DAY_S, waits[-1])
+
+    def test_renews_a_shorter_credential_two_thirds_through_its_lifetime(self):
+        credential = Credential.from_dict(wire("renew")["token"]["current"])
+        issued = int(parse_iso(credential.issued_at))
+        credential.expires_at = format_iso(issued + 3600)
+        self.assertEqual(self.due_after(credential, issued), 2400)
         credential.expires_at = None
         self.assertFalse(renew_due(credential, FEB_1_2026))
 
@@ -463,9 +493,10 @@ class RenewDueTest(unittest.TestCase):
         credential.kind = "cert"
         credential.issued_at = "2026-01-01T00:00:00.000Z"
         credential.expires_at = None
-        # Two thirds of 30 days after issue is 21 January.
-        self.assertFalse(renew_due(credential, JAN_21_2026 - 1))
-        self.assertTrue(renew_due(credential, JAN_21_2026))
+        self.assertTrue(DAY_S <= self.due_after(credential, JAN_1_2026) < DAY_S + RENEW_SPREAD_S)
+        # Two thirds of 30 days after issue is 21 January: from then, it renews before connecting.
+        self.assertFalse(_overdue(credential, JAN_21_2026 - 1))
+        self.assertTrue(_overdue(credential, JAN_21_2026))
 
 
 class DeviceTest(unittest.TestCase):

@@ -49,8 +49,12 @@ if TYPE_CHECKING:
 
 DEFAULT_PORT = 8883
 DEFAULT_KEEPALIVE_S = 60
-#: How far through its lifetime a credential renews: early enough to retry, late enough to be rare.
-RENEW_AT_FRACTION = 2 / 3
+#: How old a credential gets before it renews.
+RENEW_EVERY_S = 86_400
+#: The most added to that, and waited after a late start, so a fleet doesn't renew together.
+RENEW_SPREAD_S = 10_800
+#: The least time between renewals while the credential has days left and the last one didn't work.
+RENEW_RETRY_S = 900
 #: The platform's default certificate lifetime, assumed for a certificate credential stored with no
 #: expiry by an SDK that didn't keep it.
 DEFAULT_CERT_LIFETIME_S = 30 * 24 * 60 * 60
@@ -134,26 +138,52 @@ def resolve_api_url(provisioning_url: str, credential: Credential) -> str:
 
 
 def renew_due(credential: Credential, now: float) -> bool:
-    """Whether a credential has lived long enough to renew.
+    """Whether a credential is old enough to renew.
 
     Args:
         credential: The credential.
         now: The current Unix time.
 
     Returns:
-        True once `RENEW_AT_FRACTION` of its lifetime has passed; never for a token that doesn't
-        expire. A certificate stored without its expiry is taken to have the platform's default
-        lifetime.
+        True once it is a day old, plus its own share of three hours, or two thirds of its lifetime
+        have passed, whichever comes first; never for a token that doesn't expire. A certificate
+        stored without its expiry is taken to have the platform's default lifetime.
+    """
+    lifetime = _lifetime(credential)
+    if lifetime is None:
+        return False
+    issued, renew_by = lifetime
+    return now >= renew_by or now >= issued + RENEW_EVERY_S + _spread(credential)
+
+
+def _lifetime(credential: Credential) -> "tuple[int, int] | None":
+    """When a credential was issued, and when two thirds of its lifetime have passed.
+
+    From then on renewing comes before connecting. None for a token that doesn't expire.
     """
     expires = credential.expires_at_s()
     if expires is None and credential.kind != CERT:
-        return False
+        return None
     from qualithm_device._time import parse_iso  # noqa: PLC0415 -- only for an expiring credential
 
-    issued = parse_iso(credential.issued_at)
-    if expires is None:
-        expires = issued + DEFAULT_CERT_LIFETIME_S
-    return now >= issued + (expires - issued) * RENEW_AT_FRACTION
+    issued = int(parse_iso(credential.issued_at))
+    lifetime = DEFAULT_CERT_LIFETIME_S if expires is None else int(expires) - issued
+    # Whole numbers: a board's floats are too coarse for a Unix time.
+    return issued, issued + lifetime * 2 // 3
+
+
+def _overdue(credential: Credential, now: float) -> bool:
+    """Whether renewing can't wait any longer, so it comes before connecting."""
+    lifetime = _lifetime(credential)
+    return lifetime is not None and now >= lifetime[1]
+
+
+def _spread(credential: Credential) -> int:
+    """A credential's own share of `RENEW_SPREAD_S`, the same each time it is asked for."""
+    share = 0
+    for byte in (credential.device_id + credential.issued_at).encode():
+        share = (share * 31 + byte) % RENEW_SPREAD_S
+    return share
 
 
 class Device:
@@ -185,6 +215,7 @@ class Device:
         broker_host: "str | None" = None,
         broker_port: "int | None" = None,
         moved: bool = False,
+        renew_after: float = 0,
         keepalive_s: int = DEFAULT_KEEPALIVE_S,
         buffer_bytes: int = DEFAULT_BUFFER_BYTES,
         sleep_ms: "Callable[[int], None] | None" = None,
@@ -211,6 +242,12 @@ class Device:
         self._moved_tried_at: float | None = None
         #: Whether the gateway refuses a deleted device, asked while it keeps refusing this one.
         self._refused_check = RefusedCheck()
+        #: The other credential of the last renewal, until the gateway accepts one: the replaced
+        #: one, or the renewed one once the device has gone back to the replaced one.
+        self._standby: Credential | None = None
+        self._went_back = False
+        #: No renewal before then, so a fleet spreads out and a failed one waits its turn.
+        self._renew_after = renew_after
         self._keepalive_s = keepalive_s
         self._sleep_ms = _sleep_ms if sleep_ms is None else sleep_ms
         self._handlers: dict[str, CommandHandler] = {}
@@ -325,12 +362,13 @@ class Device:
             GatewayError: No broker is known.
             PayloadTooLargeError: The manifest exceeds the new session's ceiling.
         """
-        expires = self.credential.expires_at_s()
-        if expires is not None and self._now() >= expires:
+        if self._went_back and _expired(self.credential, self._now()):
+            self._swap_standby()
+        if _expired(self.credential, self._now()):
             raise CredentialError(
                 f"the credential expired at {self.credential.expires_at}: claim the device again"
             )
-        if self._renew() or self._broker is None:
+        if self._renew(overdue=True) or self._broker is None:
             self._broker = self._resolve_broker()
         broker = self._broker
         for followed in (False, True):
@@ -338,10 +376,7 @@ class Device:
                 session = self._resume(broker)
             except SessionRefusedError as err:
                 self.refusal = _refused_error(broker, err)
-                self._failed(refused=True)
-                self._refused_check.refused(
-                    self.credential, self._transport, self._provisioning_url, self._now()
-                )
+                self._refused()
                 return None
             except GatewayUnavailableError:
                 pass
@@ -360,6 +395,7 @@ class Device:
             else:
                 self.refusal = None
                 self._refused_check = RefusedCheck()
+                self._accepted()
                 return session
             # Straight to the gateway renewal named, once.
             if followed or not self._follow_moved_gateway(broker):
@@ -367,6 +403,54 @@ class Device:
             broker = self._broker
         self._failed()
         return None
+
+    def _refused(self) -> None:
+        """Count a refusal: right after a renewal, try the other credential before asking why.
+
+        Raises:
+            CredentialError: The device was deleted or its credential revoked.
+        """
+        self._failed(refused=True)
+        if self._standby is not None:
+            self._swap_standby()
+            return
+        self._refused_check.refused(
+            self.credential, self._transport, self._provisioning_url, self._now()
+        )
+
+    def _swap_standby(self) -> None:
+        """Present the other credential of the last renewal next.
+
+        First the replaced one, then the renewed one again: the gateway may have ended the replaced
+        one already, and can refuse a device for other reasons, so a refusal alone never discards
+        the renewed one. It stays stored until the replaced one is accepted.
+        """
+        other = self._standby
+        if other is None:
+            return
+        if self._went_back:
+            self._standby = None
+        elif _expired(other, self._now()):
+            self._standby = None
+            return
+        else:
+            self._standby = self.credential
+        self._went_back = not self._went_back
+        self.credential = other
+
+    def _accepted(self) -> None:
+        """The gateway took the credential: store it if it is the replaced one, and renew later."""
+        now = self._now()
+        if self._went_back:
+            try:  # noqa: SIM105 -- MicroPython has no contextlib
+                self._store.save(self.credential.to_dict())
+            except OSError:
+                pass  # The renewed one stays stored, and still works.
+            self._renew_after = now + RENEW_RETRY_S
+        elif now >= self._renew_after:
+            self._renew_after = _spread_out(self.credential, now)
+        self._standby = None
+        self._went_back = False
 
     def _follow_moved_gateway(self, refused: Broker) -> bool:
         """Renew early after `refused` turned the session away as unavailable.
@@ -395,8 +479,7 @@ class Device:
         self._moved_tried_at = now
         if isinstance(renewed, RenewError):
             return False
-        self.credential = renewed
-        self.renew_error = None
+        self._switch(renewed)
         if renewed.broker is None or renewed.broker == refused:
             return False
         self._broker = renewed.broker
@@ -763,30 +846,54 @@ class Device:
             self._flush_due(self._session)
         return rest
 
-    def _renew(self) -> bool:
-        """Renew the credential once it is due and store the new one; keep a failure."""
-        renewed = _try_renew(
-            self.credential, self._transport, self._crypto, self._provisioning_url, self._now()
+    def _renew(self, *, overdue: bool = False) -> bool:
+        """Renew the credential once it is due and store the new one; keep a failure.
+
+        Args:
+            overdue: Only renew when it can't wait. A reconnect asks that, so a fleet back from an
+                outage connects first instead of renewing all at once.
+        """
+        now = self._now()
+        # A clock set back would otherwise hold a renewal until it caught up.
+        if 0 < self._renew_after - now <= RENEW_SPREAD_S:
+            return False
+        last_call = _overdue(self.credential, now)
+        if not last_call and (overdue or not renew_due(self.credential, now)):
+            return False
+        renewed = _renew_now(
+            self.credential, self._transport, self._crypto, self._provisioning_url, now
         )
+        if isinstance(renewed, Credential):
+            renewed = _keep_renewed(self._store, renewed, self.credential)
         if isinstance(renewed, RenewError):
             self.renew_error = renewed
+            if not last_call:
+                self._renew_after = now + RENEW_RETRY_S
             return False
-        if renewed is None:
-            return False
-        self._store.save(renewed.to_dict())
+        self._switch(renewed)
+        return True
+
+    def _switch(self, renewed: Credential) -> None:
+        """Use a renewed credential, keeping the replaced one until the gateway accepts one."""
+        self._standby = self.credential
+        self._went_back = False
         self.credential = renewed
         self.renew_error = None
-        return True
 
     def renew_if_due(self) -> bool:
         """Renew the credential once it is due, store it, and reopen the session on it.
 
-        The session reopens before the old credential expires, so the gateway never drops it
-        for an expired one. A failure is kept in `renew_error` while the current credential is
+        That is daily, or two thirds through the lifetime of a credential that lives less than
+        about a day and a half. After a late start, it waits a random share of three hours, so a
+        fleet back from an outage doesn't renew all at once.
+
+        The renewed credential is stored and read back before it is used, and the old one works
+        until then: when the gateway refuses the renewed one, the device goes back to the old one
+        and renews again later. A failure is kept in `renew_error` while the current credential is
         still valid, and retried later.
 
-        While the session is down this is one more call that may reconnect, which renews first, so
-        a renewal waits for the same backoff.
+        While the session is down this is one more call that may reconnect. That renews first only
+        once two thirds of the lifetime have passed.
 
         Returns:
             True when a renewed credential was stored.
@@ -943,8 +1050,51 @@ def _renew_for_moved_gateway(  # noqa: PLR0913, PLR0917 -- what connect() holds,
         return None
     renewed = _renew_now(credential, transport, crypto, provisioning_url, now)
     if isinstance(renewed, Credential):
-        store.save(renewed.to_dict())
+        return _keep_renewed(store, renewed, credential)
     return renewed
+
+
+def _expired(credential: Credential, now: float) -> bool:
+    """Whether the credential's expiry has passed."""
+    expires = credential.expires_at_s()
+    return expires is not None and now >= expires
+
+
+def _spread_out(credential: Credential, now: float) -> float:
+    """The earliest time to renew after connecting at `now`: at once, or later when it is overdue.
+
+    A random share of `RENEW_SPREAD_S`, never past two thirds of the credential's lifetime.
+    """
+    lifetime = _lifetime(credential)
+    if lifetime is None or now >= lifetime[1] or not renew_due(credential, now):
+        return now
+    import random  # noqa: PLC0415 -- only after a late start
+
+    return min(lifetime[1], int(now) + int(random.random() * RENEW_SPREAD_S))  # noqa: S311 -- spreads load, guards nothing
+
+
+def _keep_renewed(
+    store: "Store", renewed: Credential, replaced: Credential
+) -> "Credential | RenewError":
+    """Store a renewed credential and read it back, so one the store damaged is never used.
+
+    Returns:
+        `renewed`, or an error when it doesn't read back, with `replaced` stored again.
+
+    Raises:
+        OSError: The store couldn't write.
+    """
+    saved = renewed.to_dict()
+    store.save(saved)
+    try:
+        if store.load() == saved:
+            return renewed
+    except (OSError, ValueError, MemoryError, CredentialError):
+        pass
+    store.save(replaced.to_dict())
+    return RenewError(
+        "the store did not keep the renewed credential: the device stays on the one it has"
+    )
 
 
 class RefusedCheck:
@@ -1019,19 +1169,6 @@ def refused_check(
     return refused
 
 
-def _try_renew(
-    credential: Credential,
-    transport: "Transport",
-    crypto: "Crypto | None",
-    provisioning_url: str,
-    now: float,
-) -> "Credential | RenewError | None":
-    """The renewed credential, the renewal's error, or None when renewal isn't due."""
-    if not renew_due(credential, now):
-        return None
-    return _renew_now(credential, transport, crypto, provisioning_url, now)
-
-
 def _renew_now(
     credential: Credential,
     transport: "Transport",
@@ -1074,6 +1211,51 @@ def _renew_at(
     return renew(transport, crypto, provisioning_url, credential, now)
 
 
+def _renew_first(  # noqa: PLR0913, PLR0917 -- what connect() holds, handed over whole
+    credential: Credential,
+    transport: "Transport",
+    crypto: "Crypto | None",
+    store: "Store",
+    provisioning_url: str,
+    now: float,
+) -> "tuple[Credential, Credential | None, RenewError | None]":
+    """Renew before connecting when that can't wait.
+
+    Returns:
+        The credential to connect with, the one it replaced, if any, and a failed renewal's error.
+    """
+    if not _overdue(credential, now):
+        return credential, None, None
+    renewed = _renew_now(credential, transport, crypto, provisioning_url, now)
+    if isinstance(renewed, Credential):
+        renewed = _keep_renewed(store, renewed, credential)
+    if isinstance(renewed, RenewError):
+        return credential, None, renewed
+    return renewed, credential, None
+
+
+def _open_replaced(  # noqa: PLR0913, PLR0917 -- what connect() holds, handed over whole
+    transport: "Transport",
+    broker: Broker,
+    replaced: Credential,
+    store: "Store",
+    keepalive_s: int,
+    refusal: SessionRefusedError,
+) -> "Session":
+    """Open the session with the replaced credential, the renewed one having been refused.
+
+    Raises:
+        GatewayRefusedError: That failed too. The renewed one stays stored, since the gateway may
+            have ended the replaced one already.
+    """
+    try:
+        session = _open_session(transport, broker, replaced, keepalive_s)
+    except OSError:
+        raise _refused_error(broker, refusal) from refusal
+    store.save(replaced.to_dict())
+    return session
+
+
 def _origin(url: str) -> str:
     """`url` as `parse_api_url` normalizes an https origin, else without its trailing slash."""
     return parse_api_url(url) or url.rstrip("/")
@@ -1095,7 +1277,7 @@ def connect(  # noqa: PLR0913, PLR0915 -- the hero API takes every option by key
     now: "Callable[[], float] | None" = None,
     virtual: bool = False,
 ) -> Device:
-    """Claim once, renew when due, and open the gateway session.
+    """Claim once and open the gateway session, renewing first when that can't wait.
 
     On first boot the claim code is exchanged and the credential stored; every later boot loads
     it and skips claiming, since a claim code works once. Every connect publishes the capability
@@ -1158,16 +1340,13 @@ def connect(  # noqa: PLR0913, PLR0915 -- the hero API takes every option by key
     else:
         raise CredentialError("no stored credential and no claim code provided")
 
-    expires = credential.expires_at_s()
-    if expires is not None and clock() >= expires:
+    if _expired(credential, clock()):
         raise CredentialError(
             f"the stored credential expired at {credential.expires_at}: claim the device again"
         )
-    renewed = _try_renew(credential, transport, crypto, provisioning_url, clock())
-    renew_error = renewed if isinstance(renewed, RenewError) else None
-    if isinstance(renewed, Credential):
-        store.save(renewed.to_dict())
-        credential = renewed
+    credential, replaced, renew_error = _renew_first(
+        credential, transport, crypto, store, provisioning_url, clock()
+    )
 
     broker = resolve_broker(broker_host, broker_port, credential)
     moved = False
@@ -1192,6 +1371,11 @@ def connect(  # noqa: PLR0913, PLR0915 -- the hero API takes every option by key
             session = _open_session(transport, broker, credential, keepalive_s)
         except OSError as retry_err:
             raise _gateway_error(broker, retry_err) from retry_err
+    except SessionRefusedError as err:
+        if replaced is None:
+            raise _gateway_error(broker, err) from err
+        session = _open_replaced(transport, broker, replaced, store, keepalive_s, err)
+        credential = replaced
     except OSError as err:
         raise _gateway_error(broker, err) from err
     device = Device(
@@ -1207,6 +1391,9 @@ def connect(  # noqa: PLR0913, PLR0915 -- the hero API takes every option by key
         broker_host=broker_host,
         broker_port=broker_port,
         moved=moved,
+        renew_after=clock() + RENEW_RETRY_S
+        if credential is replaced
+        else _spread_out(credential, clock()),
         keepalive_s=keepalive_s,
         buffer_bytes=buffer_bytes,
     )

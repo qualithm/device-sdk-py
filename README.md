@@ -23,9 +23,9 @@ prototype to production. To build with it, start from the [docs](https://docs.qu
 
 - **Claim once.** The single-use claim code is exchanged on first boot; every later boot loads the
   stored credential.
-- **Renewal on time.** A token or certificate credential renews two thirds of the way through its
-  lifetime, at the API of the device's zone. A failed renewal keeps the device on its current
-  credential.
+- **Renewed every day.** A token or certificate credential renews daily, at the API of the device's
+  zone, so a device that was off for up to about four weeks comes back by itself. A failed renewal
+  keeps the device on its current credential.
 - **A session that stays up.** A renewal reopens the session on the new credential, and a dropped
   session reconnects with backoff, so the main loop has no reconnect code.
 - **Every reading acknowledged.** The gateway answers each one. A reading it can't take yet is sent
@@ -329,8 +329,16 @@ connection is handled once.
 
 ### Renewal and reconnecting
 
-Call `device.renew_if_due()` from the main loop. A renewed credential is stored, and the session
-reopens on it before the old one expires. When the session drops, the next call reconnects, then
+Call `device.renew_if_due()` from the main loop. It renews the credential once it is a day old, plus
+up to three hours so a fleet doesn't renew together. A credential that lives less than about a day
+and a half renews two thirds of the way through its lifetime instead. The renewed credential is
+stored and read back, then the session reopens on it. The old one works until then: if the gateway
+refuses the renewed one the first time, the device goes back to the old one and renews again later.
+
+A device that starts late connects first, then renews within three hours. Once two thirds of the
+credential's lifetime have passed, it renews before it connects.
+
+When the session drops, the next call reconnects, then
 declares the capabilities, subscribes to its topics again and sends the readings it kept. The loop
 needs no reconnect code of its own.
 
@@ -386,20 +394,20 @@ token revoked. A device with a certificate isn't asked about, and keeps trying u
 
 Every error subclasses `QualithmDeviceError`:
 
-| Error                  | Raised when                                                                 |
-| ---------------------- | --------------------------------------------------------------------------- |
-| `CapabilityError`      | a capability is missing or invalid, or a command key is invalid or a sensor |
-| `ClaimError`           | the claim endpoint is unreachable or rejects the code                       |
-| `CredentialError`      | there's no credential or claim code, or it expired or was revoked           |
-| `EnrollError`          | certificate enrollment fails                                                |
-| `RenewError`           | renewal fails; kept in `device.renew_error`, never raised by `connect`      |
-| `GatewayError`         | no broker is known, the session is refused, or the device is offline        |
-| `GatewayRefusedError`  | a `GatewayError` for a refusal, saying why; a reconnect keeps it in `refusal`  |
-| `LowMemoryError`       | an ESP32 hasn't enough free memory for TLS: make the program use less       |
+| Error                  | Raised when                                                                         |
+| ---------------------- | ----------------------------------------------------------------------------------- |
+| `CapabilityError`      | a capability is missing or invalid, or a command key is invalid or a sensor         |
+| `ClaimError`           | the claim endpoint is unreachable or rejects the code                               |
+| `CredentialError`      | there's no credential or claim code, or it expired or was revoked                   |
+| `EnrollError`          | certificate enrollment fails                                                        |
+| `RenewError`           | renewal fails; kept in `device.renew_error`, never raised by `connect`              |
+| `GatewayError`         | no broker is known, the session is refused, or the device is offline                |
+| `GatewayRefusedError`  | a `GatewayError` for a refusal, saying why; a reconnect keeps it in `refusal`       |
+| `LowMemoryError`       | an ESP32 hasn't enough free memory for TLS: make the program use less               |
 | `PublishRefusedError`  | never by a `Device`: a refused reading's code and reason, kept in `reading_refusal` |
-| `TopicError`           | a topic, command payload or reading breaks the grammar                      |
-| `PayloadTooLargeError` | a payload exceeds the ceiling the gateway advertised                        |
-| `TooManyMetricsError`  | a reading carries more than 64 metrics, the most one event holds            |
+| `TopicError`           | a topic, command payload or reading breaks the grammar                              |
+| `PayloadTooLargeError` | a payload exceeds the ceiling the gateway advertised                                |
+| `TooManyMetricsError`  | a reading carries more than 64 metrics, the most one event holds                    |
 
 ## API Reference
 
