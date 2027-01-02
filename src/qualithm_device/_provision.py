@@ -221,8 +221,15 @@ def _chip_id() -> "str | None":
     try:
         import machine  # noqa: PLC0415 -- only a board has it
 
-        return binascii.hexlify(machine.unique_id()).decode() or None
-    except (ImportError, AttributeError, OSError):
+        chip_id = machine.unique_id()
+        if chip_id[3:5] == b"\xff\xfe":
+            # An ESP32-C6 cuts its 8-byte radio address to 6, so boards can share it: its Wi-Fi
+            # address is the ID.
+            import network  # noqa: PLC0415 -- only a board has it
+
+            chip_id = network.WLAN(network.STA_IF).config("mac")
+        return binascii.hexlify(chip_id).decode() or None
+    except (ImportError, AttributeError, OSError, ValueError):
         return None
 
 

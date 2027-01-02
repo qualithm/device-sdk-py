@@ -1,6 +1,7 @@
 import sys
 import unittest
 
+import network
 from device_fakes import FakeCrypto, FakeTransport, Response, wire
 
 from qualithm_device import Credential, CredentialError, RenewError, renew, renew_proof
@@ -167,6 +168,19 @@ class RenewTest(unittest.TestCase):
         sent = self.sent_on("cert", board)
         self.assertEqual(sent["chipId"], "e6614c00")
         self.assertEqual(sent["csrPem"], "csr-for-d-1")
+
+    def test_sends_the_wifi_address_where_the_chip_cuts_its_id_short(self):
+        # Two ESP32-C6s, whose `unique_id` is the same.
+        board = Board(b"\x40\x4c\xca\xff\xfe\x51")
+        before = network.WLAN.mac
+        sent = []
+        try:
+            for mac in (b"\x40\x4c\xca\x51\x0a\x01", b"\x40\x4c\xca\x51\x0a\x02"):
+                network.WLAN.mac = mac
+                sent.append(self.sent_on("token", board)["chipId"])
+        finally:
+            network.WLAN.mac = before
+        self.assertEqual(sent, ["404cca510a01", "404cca510a02"])
 
     def test_renews_without_one_where_the_chip_gives_none(self):
         for board in (Board(b""), Board(None), object()):
