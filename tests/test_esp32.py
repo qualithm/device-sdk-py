@@ -204,7 +204,7 @@ class ConnectTest(Esp32Case):
             sorted(entry["config"]["metric"] for entry in declared),
             sorted(json.loads(payload)["metrics"]),
         )
-        self.assertEqual(light.states, ["slow-pulse", "q-once"])
+        self.assertEqual(light.states, ["slow-pulse", "steady"])
 
     def test_stamps_readings_in_unix_time_on_the_2000_epoch_port(self):
         claim_response()
@@ -240,7 +240,7 @@ class ConnectTest(Esp32Case):
 
         self.assertEqual(len(fake_time.slept), 1)
         self.assertTrue(fake_time.slept[0] >= 60)
-        self.assertEqual(light.states, ["slow-pulse", "steady-red", "slow-pulse", "q-once"])
+        self.assertEqual(light.states, ["slow-pulse", "steady-red", "slow-pulse", "steady"])
 
     def test_stops_when_its_device_was_deleted(self):
         claim_response()

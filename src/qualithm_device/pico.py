@@ -93,14 +93,14 @@ _ADC_VOLTS = 3.3
 _ADC_FULL_SCALE = 65535
 
 
-#: The status light's tick, in milliseconds: fine enough for the rhythm's 140 ms unit.
+#: The status light's tick, in milliseconds: fine enough for the fast flash's 250 ms steps.
 LIGHT_TICK_MS = 20
 
 
 class StatusLight:
     """The board's status light, playing the device light states from a timer.
 
-    A state comes from `ui.LIGHT_STEPS`: `steady`, `q-once`, `slow-pulse`, `steady-red` or `off`.
+    A state comes from `ui.LIGHT_STEPS`: `steady`, `slow-pulse`, `steady-red` or `off`.
     """
 
     def __init__(
@@ -300,8 +300,8 @@ def connect(  # noqa: PLR0913 -- the core connect()'s options, by keyword
             the oldest is dropped. 0 turns buffering off: each call then waits until the gateway
             accepts the device again.
         light: The status light: a `StatusLight`, an LED pin name, or None to leave the LED alone.
-            It pulses while connecting, plays Q once after a claim, then stays steady, and shows
-            attention when the connect fails or while it waits after a refusal.
+            It pulses while connecting, stays steady once connected, and shows attention when the
+            connect fails or while it waits after a refusal.
 
     A gateway refusal is retried after `refused_delay` until the gateway accepts the
     board, so a board that starts while its team is at its connected-device limit connects once a
@@ -324,7 +324,6 @@ def connect(  # noqa: PLR0913 -- the core connect()'s options, by keyword
         status.show("slow-pulse")
     transport = Transport() if transport is None else transport
     try:
-        claiming = claim_code is not None and store.load() is None
         device = connect_until_accepted(
             lambda: _connect(
                 provisioning_url,
@@ -348,7 +347,7 @@ def connect(  # noqa: PLR0913 -- the core connect()'s options, by keyword
             status.show("steady-red")
         raise
     if status is not None:
-        status.show("q-once" if claiming else "steady")
+        status.show("steady")
     return device
 
 
@@ -383,7 +382,7 @@ def start(  # noqa: PLR0913 -- connect()'s options, by keyword
             the oldest is dropped. 0 turns buffering off: each call then waits until the gateway
             accepts the device again.
         light: The status light: a `StatusLight`, an LED pin name, or None to leave the LED alone.
-            It pulses from the start, plays Q once after a claim, then stays steady, and shows
+            It pulses from the start, stays steady once connected, and shows
             attention when any step fails.
 
     Returns:

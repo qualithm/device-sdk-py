@@ -442,7 +442,7 @@ class ConnectTest(PicoCase):
         self.assertEqual(len(fake_time.slept), 2)
         self.assertTrue(all(s >= 60 for s in fake_time.slept))
         self.assertEqual(shown, ["steady-red", "steady-red"])
-        self.assertEqual(light.state, "q-once")
+        self.assertEqual(light.state, "steady")
         # Claimed once; the retries reconnect with the stored credential.
         self.assertEqual(len(fake_gateway.connections), 3)
 
@@ -730,13 +730,13 @@ class StartLightTest(PicoCase):
             except OSError:
                 pass
 
-    def test_plays_q_once_after_a_claim_then_steady_after_a_reconnect(self):
+    def test_shows_steady_after_a_claim_and_after_a_reconnect(self):
         claimed = wire("claim")["cases"][1]
         fake_socket.response = http(200, json.dumps(claimed["body"]).encode())
         write_setup(SETUP)
         light = pico.StatusLight()
         pico.start(setup_path=SETUP_PATH, store=pico.FlashStore(STORE_PATH), light=light)
-        self.assertEqual(light.state, "q-once")
+        self.assertEqual(light.state, "steady")
         pico.start(setup_path=SETUP_PATH, store=pico.FlashStore(STORE_PATH), light=light)
         self.assertEqual(light.state, "steady")
 
