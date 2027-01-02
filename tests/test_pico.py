@@ -465,8 +465,21 @@ class ConnectTest(PicoCase):
                 fake_socket.unreachable = None
 
         fake_time.on_sleep = gateway_is_back
-        self.assertIsNotNone(pico.connect(URL, store=store))
+        light = pico.StatusLight()
+        self.assertIsNotNone(pico.connect(URL, store=store, light=light))
         self.assertEqual(len(fake_time.slept), 2)
+
+    def test_learns_it_was_deleted_while_the_gateway_is_away(self):
+        fake_socket.response = http(200, json.dumps(wire("claim")["cases"][1]["body"]).encode())
+        store = pico.FlashStore(STORE_PATH)
+        pico.connect(URL, store=store, claim_code="qm_clm_x.y").close()
+        stored = store.load() or {}
+        stored["returnSecret"] = "qm_ret_1"
+        store.save(stored)
+        fake_gateway.refuse = 0x80
+        fake_socket.response = http(401, b'{"message": "device credentials are invalid"}')
+        with self.assertRaises(CredentialError):
+            pico.connect(URL, store=store)
 
     def test_stops_when_its_device_was_deleted(self):
         fake_socket.response = http(200, json.dumps(wire("claim")["cases"][1]["body"]).encode())

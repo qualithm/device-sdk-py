@@ -161,6 +161,8 @@ class ComingBackTest(VirtualCase):
         stored = self.store().load() or {}
         stored["returnSecret"] = "qm_ret_1"
         self.store().save(stored)
+        # The platform is asked meanwhile, and has no news.
+        fake_socket.response = http(409, b'{"message": "credential still works"}')
         attempts = []
 
         def away(*_args, **_kwargs):

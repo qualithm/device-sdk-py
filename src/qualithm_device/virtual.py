@@ -190,10 +190,11 @@ def connect(  # noqa: PLR0913 -- the core connect()'s options, by keyword
                 raise
             time.sleep(wait_s)
         except GatewayError:
-            # An outage during the wait, which can take days, doesn't end it.
+            # An outage during the wait, which can take days, doesn't end it. The platform is asked
+            # all the same: it may have a new credential, or say the device is gone.
             if not is_returning(store):
                 raise
-            time.sleep(DEFAULT_ASK_AGAIN_S)
+            time.sleep(0 if refused() == 0 else DEFAULT_ASK_AGAIN_S)
 
 
 def _shell(command: str, path: str) -> None:

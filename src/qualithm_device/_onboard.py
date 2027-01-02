@@ -155,7 +155,10 @@ def connect_until_accepted(
     while True:
         try:
             return connect()
-        except GatewayRefusedError:
+        except GatewayError as err:
+            # The platform is asked either way: it may have a new credential, or say it's gone.
+            if not isinstance(err, GatewayRefusedError) and not returning():
+                raise
             refusals += 1
             if light is not None:
                 light.show("steady-red")
@@ -163,8 +166,3 @@ def connect_until_accepted(
                 sleep_ms(refused_delay(refusals))
             if light is not None:
                 light.show("slow-pulse")
-        except GatewayError:
-            if not returning():
-                raise
-            refusals += 1
-            sleep_ms(refused_delay(refusals))
