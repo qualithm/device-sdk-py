@@ -1,3 +1,4 @@
+import sys
 import unittest
 
 from device_fakes import FakeCrypto, FakeTransport, Response, wire
@@ -7,6 +8,35 @@ from qualithm_device import Credential, CredentialError, RenewError, renew, rene
 JAN_21_2026 = 1768953600
 OLD_API = "https://api.test-sg-sin-a.qualithm.com"
 NEW_API = "https://api.sg-sin-a.qualithm.com"
+
+
+class Board:
+    """A `machine` module whose chip's ID is `chip_id`, or can't be read when that is None."""
+
+    def __init__(self, chip_id):
+        self.chip_id = chip_id
+
+    def unique_id(self):
+        if self.chip_id is None:
+            raise OSError("no ID")
+        return self.chip_id
+
+
+class NoChipId(FakeTransport):
+    """A platform from before `chipId`, which refuses a body field it doesn't know."""
+
+    def __init__(self, case):
+        super().__init__()
+        self.case = case
+
+    def request(self, method, url, headers, body):
+        known = body is None or b"chipId" not in body
+        self.responses["/v1/provision/credentials/renew"] = (
+            Response(self.case["status"], self.case["body"])
+            if known
+            else Response(400, {"message": "body.chipId: unknown field"})
+        )
+        return super().request(method, url, headers, body)
 
 
 class RenewTest(unittest.TestCase):
@@ -82,6 +112,66 @@ class RenewTest(unittest.TestCase):
         self.assertEqual(
             message, (fixture["proofTag"] + "\n" + signed_at + "\ncsr-for-d-1").encode()
         )
+
+    def renew_on(self, kind, machine, transport):
+        """Renew the `kind` fixture where `import machine` gives `machine`."""
+        case = wire("renew")[kind]
+        before = sys.modules.get("machine")
+        sys.modules["machine"] = machine
+        try:
+            return renew(
+                transport,
+                FakeCrypto(),
+                "https://x",
+                Credential.from_dict(case["current"]),
+                JAN_21_2026,
+            )
+        finally:
+            if before is None:
+                del sys.modules["machine"]
+            else:
+                sys.modules["machine"] = before
+
+    def sent_on(self, kind, machine):
+        """The body the `kind` fixture renews with, where `import machine` gives `machine`."""
+        case = wire("renew")[kind]
+        transport = FakeTransport(
+            {"/v1/provision/credentials/renew": Response(case["status"], case["body"])}
+        )
+        self.renew_on(kind, machine, transport)
+        return transport.requests[0][3]
+
+    def test_renews_without_the_chip_id_when_the_platform_refuses_it(self):
+        for kind in ("token", "cert"):
+            transport = NoChipId(wire("renew")[kind])
+            renewed = self.renew_on(kind, Board(b"\xe6\x61"), transport)
+            self.assertEqual(renewed.expires_at, "2026-03-02T00:00:00.000Z")
+            first, second = [request[3] for request in transport.requests]
+            self.assertEqual(first.pop("chipId"), "e661")
+            # The rest is as it was: a certificate's signed request still matches its signature.
+            self.assertEqual(second or {}, first)
+
+    def test_asks_once_more_at_most_and_only_after_a_400(self):
+        for status, asked in ((400, 2), (401, 1), (409, 1), (429, 1), (503, 1)):
+            transport = FakeTransport(
+                {"/v1/provision/credentials/renew": Response(status, {"message": "no"})}
+            )
+            with self.assertRaises(RenewError) as caught:
+                self.renew_on("token", Board(b"\xe6\x61"), transport)
+            self.assertEqual(caught.exception.status, status)
+            self.assertEqual(len(transport.requests), asked)
+
+    def test_sends_the_chip_id_in_hex_on_a_board(self):
+        board = Board(b"\xe6a\x4c\x00")
+        self.assertEqual(self.sent_on("token", board), {"chipId": "e6614c00"})
+        sent = self.sent_on("cert", board)
+        self.assertEqual(sent["chipId"], "e6614c00")
+        self.assertEqual(sent["csrPem"], "csr-for-d-1")
+
+    def test_renews_without_one_where_the_chip_gives_none(self):
+        for board in (Board(b""), Board(None), object()):
+            self.assertIsNone(self.sent_on("token", board))
+            self.assertFalse("chipId" in self.sent_on("cert", board))
 
     def test_reports_the_platform_message(self):
         fixture = wire("renew")

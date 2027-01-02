@@ -28,6 +28,7 @@ CHECK_PATH = "/v1/provision/credential"
 RENEW_PROOF_TAG = "qualithm-renew-v1"
 _OK_MIN = 200
 _OK_MAX = 299
+_BAD_REQUEST = 400
 _UNAUTHORIZED = 401
 
 
@@ -236,6 +237,36 @@ def credential_refused(
     return status == _UNAUTHORIZED
 
 
+def _chip_id() -> "str | None":
+    """The chip's factory-set ID in hex, or None on a computer and where the chip gives none."""
+    try:
+        import machine  # noqa: PLC0415 -- only a board has it
+
+        return binascii.hexlify(machine.unique_id()).decode() or None
+    except (ImportError, AttributeError, OSError):
+        return None
+
+
+def _post_renewal(
+    transport: "Transport", url: str, headers: "dict[str, str]", body: "dict[str, object] | None"
+) -> "tuple[int, dict[str, object]]":
+    """POST a renewal with the chip's ID, or without it to a platform that refuses the request.
+
+    A platform from before the field refuses it, and a device must renew all the same.
+    """
+    chip_id = _chip_id()
+    if chip_id is not None:
+        with_chip: dict[str, object] = {"chipId": chip_id}
+        if body is not None:
+            with_chip.update(body)
+        try:
+            return _post(transport, url, headers, with_chip, RenewError, "renewal")
+        except RenewError as err:
+            if err.status != _BAD_REQUEST:
+                raise
+    return _post(transport, url, headers, body, RenewError, "renewal")
+
+
 def renew(
     transport: "Transport",
     crypto: "Crypto",
@@ -248,6 +279,9 @@ def renew(
     A token renews with its own Basic auth. A certificate renews with a CSR for a new key, signed
     by the current key, and needs no other secret. The presented credential stays valid until its
     own expiry, so a lost response can be retried.
+
+    On a board, the chip's ID goes with it. The platform keeps only a keyed hash of the latest one,
+    to help the owner identify a device that returns after a long time offline.
 
     Args:
         transport: The board's HTTPS client.
@@ -269,9 +303,7 @@ def renew(
     """
     url = _url(provisioning_url, RENEW_PATH)
     if credential.kind == TOKEN:
-        status, data = _post(
-            transport, url, {"authorization": _basic(credential)}, None, RenewError, "renewal"
-        )
+        status, data = _post_renewal(transport, url, {"authorization": _basic(credential)}, None)
         return Credential(
             device_id=credential.device_id,
             team_id=credential.team_id,
@@ -295,7 +327,7 @@ def renew(
         "signedAt": signed_at,
         "signature": binascii.b2a_base64(signature).decode().strip(),
     }
-    status, data = _post(transport, url, {}, body, RenewError, "renewal")
+    status, data = _post_renewal(transport, url, {}, body)
     return Credential(
         device_id=credential.device_id,
         team_id=credential.team_id,

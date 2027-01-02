@@ -335,6 +335,10 @@ and a half renews two thirds of the way through its lifetime instead. The renewe
 stored and read back, then the session reopens on it. The old one works until then: if the gateway
 refuses the renewed one the first time, the device goes back to the old one and renews again later.
 
+On a board, each renewal also sends the chip's ID. The platform keeps only a keyed hash of the latest
+one, to help you identify a device that returns after a long time offline. It is deleted with the
+device.
+
 A device that starts late connects first, then renews within three hours. Once two thirds of the
 credential's lifetime have passed, it renews before it connects.
 
