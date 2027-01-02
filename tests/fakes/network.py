@@ -22,6 +22,7 @@ class WLAN:
     #: Whether the driver is joining by itself, when it refuses new settings, as an ESP32's does.
     joining = False
     rssi = -60
+    mac = b"\x28\xcd\xc1\x00\x00\x01"
     instances = []  # noqa: RUF012 -- state a test scripts
 
     def __init__(self, interface):
@@ -35,6 +36,11 @@ class WLAN:
 
     def active(self, is_active):
         self.is_active = is_active
+
+    def config(self, name):
+        if name != "mac":
+            raise ValueError("unknown config param")
+        return WLAN.mac
 
     def disconnect(self):
         WLAN.joining = False
