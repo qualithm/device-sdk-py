@@ -18,7 +18,7 @@ The status light plays the states in LIGHT_STEPS. Ask what it shows a time after
 pass `reduced=True` under the reduce-motion setting to get the still form of a state that moves, and
 `mono=True` on a one-colour light to get the form it can show:
 
-    on, color = ui.light_at("q-once", elapsed_ms)
+    on, color = ui.light_at("slow-pulse", elapsed_ms)
 """
 
 TYPE_CHECKING = False
@@ -407,25 +407,10 @@ FONT = (
     b"\x08\x04\x08\x10\x08"  # 0x7E ~
 )
 
-#: One Morse unit of the light rhythm, in milliseconds.
-LIGHT_UNIT_MS = 140
-#: The mark's Morse Q in units: positive lit, negative dark. It ends in the rest.
-LIGHT_Q = (3, -1, 3, -1, 1, -1, 3, -7)
-
-#: Each status-light state's (lit, milliseconds) steps, played in order; 0 milliseconds holds the
-#: step. Its keys are every state, by name.
+#: Each status-light state's (lit, milliseconds) steps, played in order and repeated; 0
+#: milliseconds holds the step. Its keys are every state, by name.
 LIGHT_STEPS = {
     "steady": ((True, 0),),
-    "q-once": (
-        (True, 420),
-        (False, 140),
-        (True, 420),
-        (False, 140),
-        (True, 140),
-        (False, 140),
-        (True, 420),
-        (False, 980),
-    ),
     "slow-pulse": (
         (True, 1000),
         (False, 1000),
@@ -441,28 +426,15 @@ LIGHT_STEPS = {
 #: Each state's semantic colour role when lit, or None.
 LIGHT_COLORS = {
     "steady": "fg",
-    "q-once": "fg",
     "slow-pulse": "fg",
     "steady-red": "attention",
     "fast-flash": "attention",
     "off": None,
 }
 
-#: The state that plays after each state's last step; a state naming itself repeats, and None
-#: follows a state whose last step holds.
-LIGHT_THEN = {
-    "steady": None,
-    "q-once": "steady",
-    "slow-pulse": "slow-pulse",
-    "steady-red": None,
-    "fast-flash": "fast-flash",
-    "off": None,
-}
-
 #: The still state shown instead of each state under reduced motion, or None for a still state.
 LIGHT_REDUCED = {
     "steady": None,
-    "q-once": "steady",
     "slow-pulse": "steady",
     "steady-red": None,
     "fast-flash": None,
@@ -472,7 +444,6 @@ LIGHT_REDUCED = {
 #: The state a one-colour light shows instead of each state, or None when it shows the state itself.
 LIGHT_MONO = {
     "steady": None,
-    "q-once": None,
     "slow-pulse": None,
     "steady-red": "fast-flash",
     "fast-flash": None,
@@ -604,7 +575,7 @@ def light_steps(
         mono: Whether the light shows one colour only.
 
     Returns:
-        The steps of the state shown, before it moves on to its LIGHT_THEN.
+        The steps of the state shown, which repeat.
 
     Raises:
         ValueError: When there is no light state of that name.
@@ -619,8 +590,7 @@ def light_at(
 
     Args:
         name: The state's name, a key of LIGHT_STEPS.
-        t_ms: Milliseconds since the state began; a state that plays once moves on to its
-            LIGHT_THEN.
+        t_ms: Milliseconds since the state began.
         reduced: Whether the reduce-motion setting is on.
         mono: Whether the light shows one colour only.
 
@@ -633,14 +603,11 @@ def light_at(
     if t_ms < 0:
         raise ValueError("t_ms must not be negative")
     state = light_state(name, reduced, mono)
-    while True:
-        steps = LIGHT_STEPS[state]
-        then = LIGHT_THEN[state]
-        if then == state:
-            t_ms %= sum(ms for _, ms in steps)
-        for on, ms in steps:
-            if ms == 0 or t_ms < ms:
-                return on, LIGHT_COLORS[state]
-            t_ms -= ms
-        # A state with no next one ends in a held step, so the loop above returned.
-        state = then or state
+    steps = LIGHT_STEPS[state]
+    step = 0
+    if len(steps) > 1:
+        t_ms %= sum(ms for _, ms in steps)
+        while t_ms >= steps[step][1]:
+            t_ms -= steps[step][1]
+            step += 1
+    return steps[step][0], LIGHT_COLORS[state]
