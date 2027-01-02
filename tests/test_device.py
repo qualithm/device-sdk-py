@@ -677,3 +677,25 @@ class RenewIfDueTest(unittest.TestCase):
         assert device.renew_error is not None
         self.assertEqual(device.renew_error.status, 500)
         self.assertEqual(store.saves, [])
+
+    def test_waits_between_failed_renewals_once_overdue(self):
+        device, _ = self.connected({RENEW: Response(503, raw=b"busy")}, JAN_21_2026)
+        transport = device._transport
+        assert isinstance(transport, FakeTransport)
+        now = JAN_21_2026
+        waits = []
+        for _ in range(4):
+            asked = len(urls(transport))
+            self.assertFalse(device.renew_if_due())
+            self.assertEqual(len(urls(transport)), asked + 1)
+            self.assertFalse(device.renew_if_due())
+            self.assertEqual(len(urls(transport)), asked + 1)
+            waits.append(device._renew_after - now)
+            now = device._renew_after
+            device._now = clock(now)
+        longest = (120, 180, 300, 300)
+        self.assertTrue(all(60 <= wait <= longest[i] for i, wait in enumerate(waits)), waits)
+
+        transport.responses[RENEW] = Response(201, wire("renew")["token"]["body"])
+        self.assertTrue(device.renew_if_due())
+        self.assertEqual(device._renew_failures, 0)

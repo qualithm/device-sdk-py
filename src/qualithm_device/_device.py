@@ -248,6 +248,8 @@ class Device:
         self._went_back = False
         #: No renewal before then, so a fleet spreads out and a failed one waits its turn.
         self._renew_after = renew_after
+        #: Renewals that failed in a row once renewing couldn't wait any longer.
+        self._renew_failures = 0
         self._keepalive_s = keepalive_s
         self._sleep_ms = _sleep_ms if sleep_ms is None else sleep_ms
         self._handlers: dict[str, CommandHandler] = {}
@@ -867,8 +869,12 @@ class Device:
             renewed = _keep_renewed(self._store, renewed, self.credential)
         if isinstance(renewed, RenewError):
             self.renew_error = renewed
-            if not last_call:
-                self._renew_after = now + RENEW_RETRY_S
+            wait_s = RENEW_RETRY_S
+            if last_call:
+                # Sooner, but never on every pass of the board's loop.
+                self._renew_failures += 1
+                wait_s = refused_delay(self._renew_failures) // 1000
+            self._renew_after = now + wait_s
             return False
         self._switch(renewed)
         return True
@@ -879,6 +885,7 @@ class Device:
         self._went_back = False
         self.credential = renewed
         self.renew_error = None
+        self._renew_failures = 0
 
     def renew_if_due(self) -> bool:
         """Renew the credential once it is due, store it, and reopen the session on it.
