@@ -460,14 +460,18 @@ class ConnectTest(PicoCase):
         stored["returnSecret"] = "qm_ret_1"
         store.save(stored)
 
+        light = pico.StatusLight()
+        shown = []
+
         def gateway_is_back():
+            shown.append(light.state)
             if len(fake_time.slept) == 2:
                 fake_socket.unreachable = None
 
         fake_time.on_sleep = gateway_is_back
-        light = pico.StatusLight()
         self.assertIsNotNone(pico.connect(URL, store=store, light=light))
         self.assertEqual(len(fake_time.slept), 2)
+        self.assertEqual(shown, ["steady-red", "steady-red"])
 
     def test_learns_it_was_deleted_while_the_gateway_is_away(self):
         fake_socket.response = http(200, json.dumps(wire("claim")["cases"][1]["body"]).encode())

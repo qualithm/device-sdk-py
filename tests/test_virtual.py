@@ -183,6 +183,30 @@ class ComingBackTest(VirtualCase):
             virtual._connect = saved
         self.assertEqual(fake_time.slept, [60, 60])
 
+    def test_hears_from_the_platform_while_the_gateway_is_away(self):
+        stored = self.store().load() or {}
+        stored["returnSecret"] = "qm_ret_1"
+        approved = {"status": "approved", "issued": {"secret": "qm_dsk_new"}}
+
+        def away(*_args, **_kwargs):
+            if (self.store().load() or {})["token"] == "qm_dsk_new":
+                return "device"
+            raise GatewayError("failed to connect")
+
+        saved = virtual._connect
+        virtual._connect = away
+        try:
+            self.store().save(stored)
+            fake_socket.response = http(200, json.dumps({"data": approved}).encode())
+            self.assertEqual(virtual.connect(URL, store=self.store()), "device")
+            self.assertEqual(fake_time.slept, [0])
+            self.store().save(stored)
+            fake_socket.response = http(401, b'{"message": "device credentials are invalid"}')
+            with self.assertRaises(CredentialError):
+                virtual.connect(URL, store=self.store())
+        finally:
+            virtual._connect = saved
+
     def test_raises_when_there_is_nothing_to_wait_for(self):
         fake_socket.response = http(409, b'{"message": "credential still works"}')
         with self.assertRaises(GatewayRefusedError):

@@ -328,7 +328,7 @@ def ask_to_return(
 
     Raises:
         ReturnError: The endpoint was unreachable or refused. 401 means the credential can never
-            come back, and 409 that it still works.
+            come back, and 409 that it still works or can't come back for now.
     """
     headers: dict[str, str] = {}
     body: dict[str, object] = {}

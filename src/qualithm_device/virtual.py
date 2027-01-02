@@ -150,8 +150,8 @@ def connect(  # noqa: PLR0913 -- the core connect()'s options, by keyword
             the oldest is dropped. 0 turns buffering off: each call then waits until the gateway
             accepts the device again.
 
-    When the stored credential has ended, this waits until a person on the device's team lets it
-    back in, which can take days.
+    When the stored credential has ended, this waits until a person on the device's team allows it
+    to reconnect, which can take days.
 
     Returns:
         The connected device.

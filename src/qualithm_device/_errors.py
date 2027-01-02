@@ -49,7 +49,8 @@ class ReturnError(QualithmDeviceError):
 
     Attributes:
         status: The HTTP status the endpoint returned, or None when it wasn't reached. 401 means
-            the credential can never reconnect, and 409 that it still works.
+            the credential can never reconnect, and 409 that it still works or can't reconnect
+            for now.
     """
 
     def __init__(self, message: str, status: "int | None" = None) -> None:
