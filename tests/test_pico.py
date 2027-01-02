@@ -16,6 +16,7 @@ from pico_case import STORE_PATH, PicoCase, http
 from qualithm_device import (
     CapabilityError,
     CredentialError,
+    GatewayError,
     GatewayUnavailableError,
     SessionRefusedError,
     connect,
@@ -445,6 +446,27 @@ class ConnectTest(PicoCase):
         self.assertEqual(light.state, "q-once")
         # Claimed once; the retries reconnect with the stored credential.
         self.assertEqual(len(fake_gateway.connections), 3)
+
+    def test_goes_on_waiting_to_come_back_while_the_gateway_is_away(self):
+        fake_socket.response = http(200, json.dumps(wire("claim")["cases"][1]["body"]).encode())
+        store = pico.FlashStore(STORE_PATH)
+        pico.connect(URL, store=store, claim_code="qm_clm_x.y").close()
+        fake_socket.unreachable = OSError("unreachable")
+        with self.assertRaises(GatewayError):
+            pico.connect(URL, store=store)
+        self.assertEqual(fake_time.slept, [])
+
+        stored = store.load() or {}
+        stored["returnSecret"] = "qm_ret_1"
+        store.save(stored)
+
+        def gateway_is_back():
+            if len(fake_time.slept) == 2:
+                fake_socket.unreachable = None
+
+        fake_time.on_sleep = gateway_is_back
+        self.assertIsNotNone(pico.connect(URL, store=store))
+        self.assertEqual(len(fake_time.slept), 2)
 
     def test_stops_when_its_device_was_deleted(self):
         fake_socket.response = http(200, json.dumps(wire("claim")["cases"][1]["body"]).encode())

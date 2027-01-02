@@ -9,7 +9,7 @@ import os
 import ntptime
 
 from qualithm_device._backoff import refused_delay
-from qualithm_device._errors import GatewayRefusedError, QualithmDeviceError
+from qualithm_device._errors import GatewayError, GatewayRefusedError, QualithmDeviceError
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
@@ -124,6 +124,7 @@ def connect_until_accepted(
     light: "Light | None",
     sleep_ms: "Callable[[int], None]",
     refused: "Callable[[], int | None]",
+    returning: "Callable[[], bool]",
 ) -> "Device":
     """Connect, retrying each gateway refusal after `refused_delay` until one is accepted.
 
@@ -139,13 +140,15 @@ def connect_until_accepted(
         sleep_ms: Waits the given milliseconds.
         refused: Told of each refusal; returns 0 when another credential is stored to connect with
             at once, and raises `CredentialError` once the device is known to be gone.
+        returning: Whether the device is on its way back, so a gateway it can't reach doesn't end a
+            wait that can take days.
 
     Returns:
         The connected device.
 
     Raises:
         CredentialError: The device was deleted or its credential revoked.
-        QualithmDeviceError: Any failure `connect` raises other than a refusal.
+        QualithmDeviceError: Any other failure `connect` raises.
         OSError: A network failure `connect` raises.
     """
     refusals = 0
@@ -160,3 +163,8 @@ def connect_until_accepted(
                 sleep_ms(refused_delay(refusals))
             if light is not None:
                 light.show("slow-pulse")
+        except GatewayError:
+            if not returning():
+                raise
+            refusals += 1
+            sleep_ms(refused_delay(refusals))

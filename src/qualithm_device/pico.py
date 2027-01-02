@@ -33,6 +33,7 @@ import network
 from qualithm_device._device import (
     DEFAULT_BUFFER_BYTES,
     DEFAULT_KEEPALIVE_S,
+    is_returning,
     refused_check,
 )
 from qualithm_device._device import connect as _connect
@@ -342,6 +343,7 @@ def connect(  # noqa: PLR0913 -- the core connect()'s options, by keyword
             status,
             _sleep_ms,
             refused_check(transport, store, provisioning_url, unix_clock(time)),
+            lambda: is_returning(store),
         )
     except (QualithmDeviceError, OSError):
         if status is not None:
