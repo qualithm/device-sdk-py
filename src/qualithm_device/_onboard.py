@@ -130,7 +130,7 @@ def connect_until_accepted(
 
     A board that starts while its team is at its connected-device limit connects once a slot
     frees, instead of staying offline until someone restarts it. One whose credential has ended
-    connects once a person lets it back in. One whose device was deleted never can, so it stops. The
+    connects once a person allows it. One whose device was deleted never can, so it stops. The
     light shows attention while it waits, then pulses again for the next
     attempt.
 

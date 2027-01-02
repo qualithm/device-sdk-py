@@ -958,7 +958,7 @@ class OfflineTest(OfflineCase):
         for _ in range(4):
             self.clock.seconds += 300
             self.read(1)
-        self.assertIn("let it back in", str(self.device.refusal))
+        self.assertIn("on its team to allow it", str(self.device.refusal))
         self.assertEqual(self.device.credential.return_secret, "qm_ret_1")
         self.assertEqual(len(self.device._buffer), 5)
 

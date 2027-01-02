@@ -45,11 +45,11 @@ class RenewError(QualithmDeviceError):
 
 
 class ReturnError(QualithmDeviceError):
-    """Asking to come back with an ended credential failed.
+    """Asking to reconnect with an ended credential failed.
 
     Attributes:
         status: The HTTP status the endpoint returned, or None when it wasn't reached. 401 means
-            the credential can never come back, and 409 that it still works.
+            the credential can never reconnect, and 409 that it still works.
     """
 
     def __init__(self, message: str, status: "int | None" = None) -> None:
@@ -59,7 +59,7 @@ class ReturnError(QualithmDeviceError):
 
 
 class CredentialError(QualithmDeviceError):
-    """The stored credential is missing or malformed, or has ended and can't come back."""
+    """The stored credential is missing or malformed, or has ended and can't reconnect."""
 
 
 class GatewayError(QualithmDeviceError):

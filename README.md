@@ -24,7 +24,7 @@ prototype to production. To build with it, start from the [docs](https://docs.qu
 - **Claim once.** The single-use claim code is exchanged on first boot; every later boot loads the
   stored credential.
 - **Renewed every day.** A token or certificate credential renews daily, at the API of the device's
-  zone, so a device that was off for up to about four weeks comes back by itself. A failed renewal
+  zone, so a device that was off for up to about four weeks reconnects by itself. A failed renewal
   keeps the device on its current credential.
 - **A session that stays up.** A renewal reopens the session on the new credential, and a dropped
   session reconnects with backoff, so the main loop has no reconnect code.
@@ -120,7 +120,7 @@ The board's LED shows where it is:
 A board the gateway refuses flashes for attention, waits at least a minute, then pulses
 and tries again until the gateway accepts it: check Usage in the app for the team's
 connected-device limit or a parked device. A board that was away so long that its credential
-expired also waits, until someone on the team lets it back in. When its device was deleted, or its credential revoked,
+expired also waits, until someone on the team allows it to reconnect. When its device was deleted, or its credential revoked,
 the board stops with a `CredentialError` after a few minutes. Delete the device in the app if it's
 still there, then run `qualithm deploy` to claim the board again as a new device.
 
@@ -391,9 +391,9 @@ across restarts. A device reconnecting on its own also waits 15 minutes after an
 failed. A new `connect()` call doesn't know about that failure.
 
 A gateway that keeps refusing the device doesn't say why, so the SDK asks the platform. When the
-credential has expired or was replaced, the device asks to come back. Someone on its team then
-decides whether to let it in. Meanwhile it goes on trying, and keeps its readings in memory as it
-does offline. `device.refusal` says that it is waiting. Once it is let in, it stores its new
+credential has expired or was replaced, the device asks to reconnect. Someone on its team then
+allows or refuses it. Meanwhile it goes on trying, and keeps its readings in memory as it
+does offline. `device.refusal` says that it is waiting. Once it is allowed, it stores its new
 credential and connects. It keeps its request across restarts. The device's own clock never decides
 this.
 

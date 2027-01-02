@@ -336,7 +336,7 @@ def ask_to_return(
     if credential.kind == TOKEN:
         headers["authorization"] = _basic(credential)
     elif crypto is None:
-        raise ReturnError("a certificate credential needs crypto to ask to come back")
+        raise ReturnError("a certificate credential needs crypto to ask to reconnect")
     else:
         private_key_pem, body = _signed_request(crypto, credential, now, RETURN_PROOF_TAG)
     if credential.return_secret is not None:
@@ -345,7 +345,7 @@ def ask_to_return(
     if chip_id is not None:
         body["chipId"] = chip_id
     url = _url(provisioning_url, RETURN_PATH)
-    status, data = _post(transport, url, headers, body, ReturnError, "asking to come back")
+    status, data = _post(transport, url, headers, body, ReturnError, "asking to reconnect")
     issued = data.get("issued")
     if data.get("status") == "approved" and isinstance(issued, dict):
         return _replacement(credential, issued, status, now, ReturnError, private_key_pem)  # pyright: ignore[reportUnknownArgumentType] -- JSON

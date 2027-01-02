@@ -413,7 +413,7 @@ class Device:
     def _refused(self) -> None:
         """Count a refusal: right after a renewal, try the other credential before asking why.
 
-        A credential that has ended asks to come back. Once a person lets the device in, the new
+        A credential that has ended asks to reconnect. Once a person allows the device, the new
         credential is stored and presented at once.
 
         Raises:
@@ -1138,7 +1138,7 @@ def _keep_renewed(
 
 
 WAITING_MESSAGE = (
-    "the credential has ended: the device is waiting for someone on its team to let it back in"
+    "the credential has ended: the device is waiting for someone on its team to allow it"
 )
 
 
