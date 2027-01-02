@@ -14,13 +14,19 @@ from qualithm_device import (
     connect,
 )
 from qualithm_device._backoff import REFUSED_FLOOR_MS
-from qualithm_device._device import READING_OVERHEAD_BYTES, RENEW_SPREAD_S, _batch_body, _batch_size
+from qualithm_device._device import (
+    READING_OVERHEAD_BYTES,
+    RENEW_SPREAD_S,
+    _batch_body,
+    _batch_size,
+    refused_check,
+)
 from qualithm_device._time import format_iso
 
 URL = "https://api.example.com"
 ZONE_API = "https://api.test-sg-sin-a.qualithm.com"
 RENEW = "/v1/provision/credentials/renew"
-CHECK = "/v1/provision/credential"
+RETURN = "/v1/provision/return"
 T0 = 1767225600
 #: An 11-minute credential, as the dev proof mints.
 LIFETIME_S = 660
@@ -78,6 +84,8 @@ class Gateway(FakeTransport):
         self.refusals = 0
         #: Sessions to refuse before accepting one, as a team at its device limit sees.
         self.limit_refusals = 0
+        #: Tokens a person revoked.
+        self.revoked = set()
         #: The gateway a renewal names, if any.
         self.moved_to = ""
         #: The zone API a renewal names, if any.
@@ -94,13 +102,14 @@ class Gateway(FakeTransport):
         self.unanswered = 0
         #: The (code, reason) the next readings are refused with, on any session.
         self.answers = []
-        #: What each API answers about a refused device's credential: a status, or an error.
+        #: What each API answers a device that asks to come back: a status, an envelope's `data`, an
+        #: error, or a list of those in turn. By default the credential still works.
         self.checks = {}
 
     def request(self, method, url, headers, body):
         self.requests.append((method, url, headers, body))
         self.requested_at.append(self.clock())
-        if url.endswith(CHECK):
+        if url.endswith(RETURN):
             return self.check(url)
         if not self.renews:
             return 500, b"oops"
@@ -121,17 +130,21 @@ class Gateway(FakeTransport):
         return 201, json.dumps(body).encode()
 
     def check(self, url):
-        answer = self.checks.get(url[: -len(CHECK)], 200)
+        answer = self.checks.get(url[: -len(RETURN)], 409)
+        if isinstance(answer, list):
+            answer = answer.pop(0)
         if isinstance(answer, int):
             return answer, b"{}"
+        if isinstance(answer, dict):
+            return 200, json.dumps({"data": answer}).encode()
         raise answer
 
     def open(self, host, port, client_id, username, password, key_pem, cert_pem, keepalive_s):  # noqa: PLR0917
         if self.refusals:
             self.refusals -= 1
             raise OSError("connection refused")
-        if self.limit_refusals:
-            self.limit_refusals -= 1
+        if self.limit_refusals or password in self.revoked:
+            self.limit_refusals = max(0, self.limit_refusals - 1)
             raise SessionRefusedError("the gateway refused the device (code 0x87)")
         if host in self.unavailable_hosts:
             self.refused_at.append(self.clock())
@@ -294,10 +307,11 @@ class QuickStartTest(unittest.TestCase):
         _, manifest = self.gateway.sessions[-1].published[0]
         self.assertEqual(json.loads(manifest.decode())["capabilities"][0]["key"], "power")
 
-    def test_raises_once_the_credential_expired_with_no_renewal(self):
+    def test_asks_once_the_credential_expired_with_no_renewal(self):
         self.gateway.renews = False
+        self.gateway.checks = {URL: 401}
         with self.assertRaises(CredentialError):
-            self.run_loop(20)
+            self.run_loop(30)
         # Every reading before the expiry went out, then the gateway dropped the session.
         self.assertEqual(self.readings(), 11)
         self.assertIsNotNone(self.device.renew_error)
@@ -934,13 +948,19 @@ class OfflineTest(OfflineCase):
         self.device.poll()
         self.assertEqual(self.sent(), [[0]])
 
-    def test_an_expired_credential_still_raises(self):
+    def test_an_expired_credential_keeps_readings_and_asks(self):
         self.gateway.renews = False
         self.go_offline()
         self.read(1)
         self.clock.seconds += 86400
-        with self.assertRaises(CredentialError):
+        self.gateway.refusals = 0
+        self.gateway.checks = {URL: [{"status": "waiting", "secret": "qm_ret_1"}] * 9}
+        for _ in range(4):
+            self.clock.seconds += 300
             self.read(1)
+        self.assertIn("let it back in", str(self.device.refusal))
+        self.assertEqual(self.device.credential.return_secret, "qm_ret_1")
+        self.assertEqual(len(self.device._buffer), 5)
 
 
 MONTH_USED = (0x97, "team's monthly events used")
@@ -1347,8 +1367,8 @@ class RefusedDeviceTest(unittest.TestCase):
         self.assertIn("deleted", str(caught.exception))
         self.assertIn("qualithm deploy", str(caught.exception))
         self.assertIsInstance(self.device.refusal, GatewayRefusedError)
-        method, url, headers, body = self.gateway.requests[0]
-        self.assertEqual((method, url, body), ("GET", URL + CHECK, None))
+        method, url, headers, _ = self.gateway.requests[0]
+        self.assertEqual((method, url), ("POST", URL + RETURN))
         self.assertTrue(headers["authorization"].startswith("Basic "))
 
     def test_stops_when_it_is_deleted_after_a_long_refusal(self):
@@ -1360,7 +1380,7 @@ class RefusedDeviceTest(unittest.TestCase):
     def test_keeps_trying_while_parked_and_asks_every_15_minutes(self):
         self.refused_for(240)
         self.assertTrue(8 <= len(self.asked()) <= 16)
-        self.assertEqual(set(self.asked()), {URL + CHECK})
+        self.assertEqual(set(self.asked()), {URL + RETURN})
         at = self.gateway.requested_at
         self.assertTrue(all(at[i + 1] - at[i] >= 900 for i in range(len(at) - 1)))
         self.gateway.limit_refusals = 0
@@ -1376,7 +1396,7 @@ class RefusedDeviceTest(unittest.TestCase):
         self.assertIsNone(self.device.refusal)
 
     def test_only_a_401_stops_it(self):
-        for answer in (200, 403, 404, 429, 500, 503, OSError("unreachable"), MemoryError()):
+        for answer in (400, 403, 404, 429, 500, 503, OSError("unreachable"), MemoryError()):
             self.setUp()
             self.gateway.checks = {URL: answer}
             self.refused_for(60)
@@ -1386,16 +1406,132 @@ class RefusedDeviceTest(unittest.TestCase):
         self.device.credential.api_url = ZONE_API
         self.gateway.checks = {ZONE_API: 401}
         self.refused_for(12)
-        self.assertEqual(self.asked(), [ZONE_API + CHECK, URL + CHECK])
+        self.assertEqual(self.asked(), [ZONE_API + RETURN, URL + RETURN])
         self.gateway.checks = {ZONE_API: 401, URL: 401}
         with self.assertRaises(CredentialError):
             self.refused_for(25)
 
-    def test_never_asks_about_a_certificate(self):
+    def test_never_asks_about_a_certificate_it_cannot_sign_for(self):
         self.device.credential.kind = "cert"
         self.gateway.checks = {URL: 401}
         self.refused_for(60)
         self.assertEqual(self.asked(), [])
+
+
+WAITING = {"status": "waiting", "askAgainSeconds": 60}
+ASKED = {"status": "waiting", "askAgainSeconds": 60, "secret": "qm_ret_1"}
+
+
+def approved(secret):
+    """The answer that lets a device back in with `secret`."""
+    issued = {"secret": secret, "credential": {"expiresAt": format_iso(T0 + 90 * DAY_S)}}
+    return {"status": "approved", "issued": issued}
+
+
+class LossyStore(MemoryStore):
+    """A store that doesn't keep one credential."""
+
+    def save(self, credential):
+        if credential["token"] != "qm_dsk_lost":
+            super().save(credential)
+
+
+class ComingBackTest(unittest.TestCase):
+    """What a device does once its credential has expired or been replaced."""
+
+    def setUp(self):
+        self.clock = Clock(T0 + 40 * DAY_S)
+        self.gateway = Gateway(self.clock)
+        self.gateway.renews = False
+        self.gateway.expiry = {"qm_dsk_0": T0 + 30 * DAY_S, "qm_dsk_new": T0 + 90 * DAY_S}
+        stored = credential()
+        stored["expiresAt"] = format_iso(T0 + 30 * DAY_S)
+        self.store = MemoryStore(stored)
+
+    def start(self):
+        """Connect as a board does, retrying refusals for 20 tries."""
+        refused = refused_check(self.gateway, self.store, URL, self.clock)
+        for _ in range(20):
+            try:
+                return connect(
+                    URL,
+                    self.gateway,
+                    self.store,
+                    capabilities=[TEMPERATURE],
+                    broker_host="gw",
+                    now=self.clock,
+                )
+            except GatewayRefusedError:
+                if refused() != 0:
+                    self.clock.seconds += 61
+        raise DoneWatchingError
+
+    def stored(self):
+        return self.store.load() or {}
+
+    def bodies(self):
+        return [
+            json.loads(body.decode())
+            for _, url, _, body in self.gateway.requests
+            if url.endswith(RETURN)
+        ]
+
+    def test_asks_restarts_and_comes_back_with_the_same_secret(self):
+        self.gateway.checks = {URL: [ASKED, KeyboardInterrupt()]}
+        with self.assertRaises(KeyboardInterrupt):
+            self.start()
+        self.assertEqual(self.stored()["returnSecret"], "qm_ret_1")
+
+        self.gateway.checks = {URL: [WAITING, approved("qm_dsk_new")]}
+        self.start()
+        secret = {"secret": "qm_ret_1"}
+        self.assertEqual(self.bodies(), [{}, secret, secret, secret])
+        stored = self.stored()
+        self.assertEqual(stored["token"], "qm_dsk_new")
+        self.assertFalse("returnSecret" in stored)
+        self.assertFalse("endedCredential" in stored)
+
+    def test_a_replaced_credential_asks_too(self):
+        self.clock.seconds = T0 + 3600
+        self.gateway.limit_refusals = 4
+        self.gateway.checks = {URL: [ASKED, WAITING, approved("qm_dsk_new")]}
+        self.start()
+        self.assertEqual(self.stored()["token"], "qm_dsk_new")
+
+    def test_goes_back_to_its_request_when_the_approval_is_taken_back(self):
+        self.gateway.revoked = {"qm_dsk_taken"}
+        answers = [ASKED, approved("qm_dsk_taken"), 401, WAITING, approved("qm_dsk_new")]
+        self.gateway.checks = {URL: answers}
+        self.start()
+        self.assertEqual(answers, [])
+        self.assertEqual(self.stored()["token"], "qm_dsk_new")
+        self.assertEqual(self.bodies()[3], {"secret": "qm_ret_1"})
+
+    def test_stays_on_its_request_when_the_store_loses_the_new_credential(self):
+        self.gateway.checks = {URL: [ASKED, approved("qm_dsk_lost")] + [WAITING] * 20}
+        self.store = LossyStore(self.store.load())
+        with self.assertRaises(DoneWatchingError):
+            self.start()
+        self.assertEqual(self.stored()["returnSecret"], "qm_ret_1")
+
+    def test_a_wrong_clock_alone_starts_nothing(self):
+        self.gateway.expiry["qm_dsk_0"] = T0 + 90 * DAY_S
+        self.start()
+        self.assertEqual(self.bodies(), [])
+
+    def test_a_running_device_comes_back_with_its_readings(self):
+        self.clock.seconds = T0
+        device = self.start()
+        self.clock.seconds = T0 + 31 * DAY_S
+        self.gateway.sessions[-1].fail = True
+        self.gateway.checks = {URL: [ASKED, WAITING, approved("qm_dsk_new")]}
+        for _ in range(12):
+            device.publish_reading({"temperature": 21.0})
+            self.clock.seconds += 300
+        self.assertEqual(device.credential.token, "qm_dsk_new")
+        self.assertIsNone(device.refusal)
+        self.assertEqual(device._buffer, [])
+        self.assertFalse("endedCredential" in self.stored())
 
 
 if __name__ == "__main__":

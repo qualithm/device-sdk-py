@@ -7,7 +7,7 @@ import time
 
 from qualithm_device._backoff import reconnect_delay, refused_delay
 from qualithm_device._capability import build_manifest, fits_declaration
-from qualithm_device._credential import CERT, TOKEN, Broker, Credential, parse_api_url
+from qualithm_device._credential import CERT, Broker, Credential, parse_api_url
 from qualithm_device._errors import (
     CapabilityError,
     CredentialError,
@@ -18,12 +18,13 @@ from qualithm_device._errors import (
     PayloadTooLargeError,
     PublishRefusedError,
     RenewError,
+    ReturnError,
     SessionRefusedError,
     ShortOfMemoryError,
     TooManyMetricsError,
     TopicError,
 )
-from qualithm_device._provision import claim, credential_refused, renew
+from qualithm_device._provision import DEFAULT_ASK_AGAIN_S, Waiting, ask_to_return, claim, renew
 from qualithm_device._subject import (
     COMMAND_FILTER,
     MANIFEST_TOPIC,
@@ -65,11 +66,12 @@ DEFAULT_CERT_LIFETIME_S = 30 * 24 * 60 * 60
 #: attempt, failed or not, which a new connect() doesn't know of. Right after a claim the device
 #: renews at once.
 MOVED_RENEW_EVERY_S = 900
-#: The least time between asking the platform whether a refused device was deleted.
+#: The least time between asking the platform about a device that isn't waiting to come back.
 REFUSED_CHECK_EVERY_S = 900
 #: The first server error status. A zone API that answers one, or doesn't answer, is retried once
 #: at the provisioning URL, which forwards to the device's zone.
 SERVER_ERROR = 500
+_UNAUTHORIZED = 401
 DEFAULT_BUFFER_BYTES = 8192
 """How much memory the readings kept while offline may take: about 40 minutes of a Pico's
 `system_info()` at one a minute, small enough to leave room for the next TLS handshake."""
@@ -240,7 +242,7 @@ class Device:
         self._moved = moved
         #: When the last early renewal after an unavailable gateway ran, whether or not it worked.
         self._moved_tried_at: float | None = None
-        #: Whether the gateway refuses a deleted device, asked while it keeps refusing this one.
+        #: Asks to come back while the gateway keeps refusing this device.
         self._refused_check = RefusedCheck()
         #: The other credential of the last renewal, until the gateway accepts one: the replaced
         #: one, or the renewed one once the device has gone back to the replaced one.
@@ -340,7 +342,7 @@ class Device:
         """Open a new session, retrying with backoff until the gateway accepts one.
 
         Raises:
-            CredentialError: The credential expired or was revoked: claim the device again.
+            CredentialError: The device was deleted or its credential revoked: claim it again.
             GatewayError: No broker is known.
             PayloadTooLargeError: The manifest exceeds the new session's ceiling.
         """
@@ -358,16 +360,12 @@ class Device:
         comes back on its own once, for example, a connected-device slot frees.
 
         Raises:
-            CredentialError: The credential expired or was revoked: claim the device again.
+            CredentialError: The device was deleted or its credential revoked: claim it again.
             GatewayError: No broker is known.
             PayloadTooLargeError: The manifest exceeds the new session's ceiling.
         """
         if self._went_back and _expired(self.credential, self._now()):
             self._swap_standby()
-        if _expired(self.credential, self._now()):
-            raise CredentialError(
-                f"the credential expired at {self.credential.expires_at}: claim the device again"
-            )
         if self._renew(overdue=True) or self._broker is None:
             self._broker = self._resolve_broker()
         broker = self._broker
@@ -380,8 +378,13 @@ class Device:
                 return None
             except GatewayUnavailableError:
                 pass
-            except OSError:
-                break
+            except OSError as err:
+                if not _expired(self.credential, self._now()):
+                    break
+                # The clock may be wrong, so it stops nothing: the platform says.
+                self.refusal = _refused_error(broker, err)
+                self._refused()
+                return None
             except PayloadTooLargeError:
                 self._failed()
                 raise
@@ -407,6 +410,9 @@ class Device:
     def _refused(self) -> None:
         """Count a refusal: right after a renewal, try the other credential before asking why.
 
+        A credential that has ended asks to come back. Once a person lets the device in, the new
+        credential is stored and presented at once.
+
         Raises:
             CredentialError: The device was deleted or its credential revoked.
         """
@@ -414,9 +420,20 @@ class Device:
         if self._standby is not None:
             self._swap_standby()
             return
-        self._refused_check.refused(
-            self.credential, self._transport, self._provisioning_url, self._now()
+        back = self._refused_check.refused(
+            self.credential,
+            self._transport,
+            self._crypto,
+            self._store,
+            self._provisioning_url,
+            self._now(),
         )
+        if self._refused_check.waiting:
+            self.refusal = GatewayRefusedError(WAITING_MESSAGE)
+        if back is not None:
+            self.credential = back
+            self._broker = self._resolve_broker()
+            self._wait_ms = 0
 
     def _swap_standby(self) -> None:
         """Present the other credential of the last renewal next.
@@ -451,6 +468,7 @@ class Device:
             self._renew_after = _spread_out(self.credential, now)
         self._standby = None
         self._went_back = False
+        _came_back(self._store, self.credential)
 
     def _follow_moved_gateway(self, refused: Broker) -> bool:
         """Renew early after `refused` turned the session away as unavailable.
@@ -640,7 +658,8 @@ class Device:
         Raises:
             TopicError: The topic breaks the grammar.
             PayloadTooLargeError: The payload exceeds the ceiling the gateway advertised.
-            CredentialError: The session dropped and the credential has expired or was revoked.
+            CredentialError: The session dropped, and the device was deleted or its credential
+                revoked.
             GatewayError: The device is closed or offline, or the publish failed on a fresh
                 session too.
         """
@@ -680,7 +699,8 @@ class Device:
             TopicError: There are no metrics, a name is invalid, or a value isn't a number.
             TooManyMetricsError: The reading carries more than 64 metrics.
             PayloadTooLargeError: The reading exceeds the gateway's ceiling.
-            CredentialError: The session dropped and the credential has expired or was revoked.
+            CredentialError: The session dropped, and the device was deleted or its credential
+                revoked.
             GatewayError: The device is closed; or, with buffering off, the publish failed on a
                 fresh session too, or the gateway refused the reading for now.
         """
@@ -733,7 +753,8 @@ class Device:
 
         Raises:
             TopicError: The filter breaks the grammar.
-            CredentialError: The session dropped and the credential has expired or was revoked.
+            CredentialError: The session dropped, and the device was deleted or its credential
+                revoked.
             GatewayError: The device is closed or offline, or the subscribe failed on a fresh
                 session too.
         """
@@ -806,7 +827,8 @@ class Device:
             The (topic, payload) pairs received since the last poll that no handler took.
 
         Raises:
-            CredentialError: The session dropped and the credential has expired or was revoked.
+            CredentialError: The session dropped, and the device was deleted or its credential
+                revoked.
             GatewayError: The device is closed; or, with buffering off, a fresh session dropped
                 too.
         """
@@ -857,6 +879,8 @@ class Device:
         # A clock set back would otherwise hold a renewal until it caught up.
         if 0 < self._renew_after - now <= RENEW_SPREAD_S:
             return False
+        if self.credential.return_secret is not None:
+            return False  # It has ended, so it can only ask to come back.
         last_call = _overdue(self.credential, now)
         if not last_call and (overdue or not renew_due(self.credential, now)):
             return False
@@ -899,7 +923,8 @@ class Device:
             True when a renewed credential was stored.
 
         Raises:
-            CredentialError: The session dropped and the credential has expired or was revoked.
+            CredentialError: The session dropped, and the device was deleted or its credential
+                revoked.
             GatewayError: No broker is known for the renewed credential.
         """
         if self._session is None and self._buffer_bytes and not self._closed:
@@ -1013,7 +1038,19 @@ def _gateway_error(broker: Broker, err: OSError) -> "GatewayError | LowMemoryErr
     return GatewayError(f"failed to connect to the gateway at {broker.host}:{broker.port}: {err}")
 
 
-def _refused_error(broker: Broker, err: SessionRefusedError) -> GatewayRefusedError:
+def _came_back(store: "Store", credential: Credential) -> None:
+    """Drop what an accepted credential kept in case the device couldn't come back with it."""
+    if credential.return_secret is None and credential.ended is None:
+        return
+    credential.return_secret = None
+    credential.ended = None
+    try:  # noqa: SIM105 -- MicroPython has no contextlib
+        store.save(credential.to_dict())
+    except OSError:
+        pass  # What is stored still works, and the next start drops it.
+
+
+def _refused_error(broker: Broker, err: OSError) -> GatewayRefusedError:
     """The error for a session the gateway at `broker` refused."""
     return GatewayRefusedError(
         f"failed to connect to the gateway at {broker.host}:{broker.port}: {err}"
@@ -1097,76 +1134,177 @@ def _keep_renewed(
     )
 
 
-class RefusedCheck:
-    """Finds out whether a device the gateway keeps refusing was deleted."""
+WAITING_MESSAGE = (
+    "the credential has ended: the device is waiting for someone on its team to let it back in"
+)
 
-    def __init__(self) -> None:
-        """Start with no refusals."""
+
+class RefusedCheck:
+    """Asks to come back while the gateway keeps refusing the device.
+
+    The gateway's refusal doesn't say why: a credential that ended gets the same one as a device
+    that is parked or over its team's plan limit. The platform tells them apart.
+
+    Attributes:
+        waiting: Whether the platform waits for a person to let the device back in.
+        wait_s: The least time before asking again.
+    """
+
+    def __init__(self, patience: int = 2) -> None:
+        """Start with no refusals, asking from the `patience`th in a row."""
+        self.waiting = False
+        self.wait_s = REFUSED_CHECK_EVERY_S
+        self._patience = patience
         self._refusals = 0
         self._asked_at: float | None = None
 
-    def refused(
-        self, credential: Credential, transport: "Transport", provisioning_url: str, now: float
-    ) -> None:
-        """Count a refusal, and ask the platform from the second in a row, every 15 minutes.
+    def refused(  # noqa: PLR0913, PLR0917 -- what connect() holds, handed over whole
+        self,
+        credential: Credential,
+        transport: "Transport",
+        crypto: "Crypto | None",
+        store: "Store",
+        provisioning_url: str,
+        now: float,
+    ) -> "Credential | None":
+        """Count a refusal, and ask once it is time to.
 
-        One refusal can pass by itself, as when a credential has only just been issued. A
-        certificate isn't asked about: proving one takes a signed request, which a wrong clock
-        fails as a deleted device does.
+        One refusal can pass by itself, as when a credential has only just been issued, unless the
+        device is already waiting to come back.
 
         Args:
-            credential: The refused credential.
+            credential: The refused credential. It keeps the secret of a new request.
             transport: The board's HTTPS client.
+            crypto: Signs for a certificate; without it, one isn't asked about.
+            store: Where the credential is stored.
             provisioning_url: The provisioning API's base URL.
             now: The current Unix time.
+
+        Returns:
+            Another credential to present next, already stored, or None.
 
         Raises:
             CredentialError: The device was deleted or its credential revoked.
         """
         self._refusals += 1
-        if credential.kind != TOKEN or self._refusals < 2:  # noqa: PLR2004 -- the second in a row
-            return
+        asked_before = credential.return_secret is not None or credential.ended is not None
+        if self._refusals < self._patience and not asked_before:
+            return None
         # A clock set back asks early rather than not at all.
-        if self._asked_at is not None and 0 <= now - self._asked_at < REFUSED_CHECK_EVERY_S:
-            return
+        if self._asked_at is not None and 0 <= now - self._asked_at < self.wait_s:
+            return None
         self._asked_at = now
-        api_url = resolve_api_url(provisioning_url, credential)
-        if not credential_refused(transport, api_url, credential):
-            return
-        # A zone's API knows only its own devices: the provisioning URL finds one that has moved.
-        if _origin(api_url) != _origin(provisioning_url) and not credential_refused(
-            transport, provisioning_url, credential
-        ):
-            return
-        raise CredentialError(
-            "the platform no longer accepts this device: it was deleted, or its credential was"
-            " revoked. Delete it in the app if it's still there, then run `qualithm deploy` to"
-            " claim the board again"
-        )
+        self.wait_s = REFUSED_CHECK_EVERY_S
+        self.waiting = False
+        try:
+            return self._ask(credential, transport, crypto, store, provisioning_url, now)
+        except (ReturnError, OSError, MemoryError):
+            # Not reached, not kept by the store, or the credential still works: ask again later.
+            return None
+
+    def _ask(  # noqa: PLR0913, PLR0917 -- as refused()
+        self,
+        credential: Credential,
+        transport: "Transport",
+        crypto: "Crypto | None",
+        store: "Store",
+        provisioning_url: str,
+        now: float,
+    ) -> "Credential | None":
+        try:
+            answer = _ask_at(transport, crypto, provisioning_url, credential, now)
+        except ReturnError as err:
+            if err.status != _UNAUTHORIZED:
+                raise
+            if credential.ended is None:
+                raise CredentialError(
+                    "the platform no longer accepts this device: it was deleted, or its credential"
+                    " was revoked. Delete it in the app if it's still there, then run"
+                    " `qualithm deploy` to claim the board again"
+                ) from err
+            # The approval was taken back before its credential was used: ask with the old one.
+            store.save(credential.ended.to_dict())
+            self._asked_at = None
+            return credential.ended
+        if isinstance(answer, Waiting):
+            self.waiting = True
+            self.wait_s = answer.ask_again_s
+            if answer.secret is not None:
+                credential.return_secret = answer.secret
+                store.save(credential.to_dict())
+            return None
+        credential.ended = None
+        answer.ended = credential
+        kept = _keep_renewed(store, answer, credential)
+        if isinstance(kept, RenewError):
+            return None
+        # Soon again if the new one is refused, as when the approval was taken back.
+        self.wait_s = DEFAULT_ASK_AGAIN_S
+        return kept
 
 
-def refused_check(
-    transport: "Transport", store: "Store", provisioning_url: str, now: "Callable[[], float]"
-) -> "Callable[[], None]":
-    """A `RefusedCheck` on the stored credential, for a board that isn't connected yet.
+def refused_check(  # noqa: PLR0913 -- what connect() takes, handed over whole
+    transport: "Transport",
+    store: "Store",
+    provisioning_url: str,
+    now: "Callable[[], float]",
+    *,
+    crypto: "Crypto | None" = None,
+    patience: int = 2,
+) -> "Callable[[], int | None]":
+    """A `RefusedCheck` on the stored credential, for a device that isn't connected yet.
 
     Args:
         transport: The board's HTTPS client.
         store: Where the credential is stored.
         provisioning_url: The provisioning API's base URL.
         now: The clock, in Unix seconds.
+        crypto: Signs for a certificate credential.
+        patience: The refusals in a row before it asks.
 
     Returns:
-        A function to call at each refusal, which raises as `RefusedCheck.refused` does.
+        A function to call at each refusal, which raises as `RefusedCheck.refused` does. It returns
+        0 when another credential is stored to connect with, the seconds to wait for a person's
+        answer, or None when there is nothing to wait for.
     """
-    check = RefusedCheck()
+    check = RefusedCheck(patience)
 
-    def refused() -> None:
+    def refused() -> "int | None":
         stored = store.load()
-        if stored is not None:
-            check.refused(Credential.from_dict(stored), transport, provisioning_url, now())
+        if stored is None:
+            return None
+        credential = Credential.from_dict(stored)
+        back = check.refused(credential, transport, crypto, store, provisioning_url, now())
+        if back is not None:
+            return 0
+        return check.wait_s if check.waiting else None
 
     return refused
+
+
+def _ask_at(
+    transport: "Transport",
+    crypto: "Crypto | None",
+    provisioning_url: str,
+    credential: Credential,
+    now: float,
+) -> "Credential | Waiting":
+    """Ask to come back at the API `resolve_api_url` chooses, then where `_renew_at` would.
+
+    A zone's API knows only its own devices, so its 401 is checked at the provisioning URL too,
+    which finds one that has moved.
+
+    Raises:
+        ReturnError: The platform wasn't reached or refused.
+    """
+    api_url = resolve_api_url(provisioning_url, credential)
+    try:
+        return ask_to_return(transport, crypto, api_url, credential, now)
+    except ReturnError as err:
+        final = err.status is not None and err.status < SERVER_ERROR
+        if (final and err.status != _UNAUTHORIZED) or _origin(api_url) == _origin(provisioning_url):
+            raise
+    return ask_to_return(transport, crypto, provisioning_url, credential, now)
 
 
 def _renew_now(
@@ -1224,7 +1362,8 @@ def _renew_first(  # noqa: PLR0913, PLR0917 -- what connect() holds, handed over
     Returns:
         The credential to connect with, the one it replaced, if any, and a failed renewal's error.
     """
-    if not _overdue(credential, now):
+    # One that has asked to come back has ended, so it can't renew.
+    if credential.return_secret is not None or not _overdue(credential, now):
         return credential, None, None
     renewed = _renew_now(credential, transport, crypto, provisioning_url, now)
     if isinstance(renewed, Credential):
@@ -1317,7 +1456,7 @@ def connect(  # noqa: PLR0913, PLR0915 -- the hero API takes every option by key
     Raises:
         CapabilityError: No capabilities are declared, or a declaration is invalid.
         CredentialError: Nothing is stored and there's no claim code, or the stored credential
-            is malformed or expired (claim the device again).
+            is malformed.
         ClaimError: The claim failed.
         LowMemoryError: The board hasn't enough free memory for TLS.
         GatewayError: No broker is known, the gateway refused the session, or the manifest
@@ -1340,10 +1479,6 @@ def connect(  # noqa: PLR0913, PLR0915 -- the hero API takes every option by key
     else:
         raise CredentialError("no stored credential and no claim code provided")
 
-    if _expired(credential, clock()):
-        raise CredentialError(
-            f"the stored credential expired at {credential.expires_at}: claim the device again"
-        )
     credential, replaced, renew_error = _renew_first(
         credential, transport, crypto, store, provisioning_url, clock()
     )
@@ -1377,7 +1512,11 @@ def connect(  # noqa: PLR0913, PLR0915 -- the hero API takes every option by key
         session = _open_replaced(transport, broker, replaced, store, keepalive_s, err)
         credential = replaced
     except OSError as err:
+        if _expired(credential, clock()):
+            # Not for the clock to settle, which may be wrong: a refusal has the platform asked.
+            raise _refused_error(broker, err) from err
         raise _gateway_error(broker, err) from err
+    _came_back(store, credential)
     device = Device(
         session,
         credential,

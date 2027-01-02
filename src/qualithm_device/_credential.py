@@ -113,7 +113,9 @@ class Credential:
 
     The token kind carries `token`; the cert kind carries `private_key_pem`, `certificate_pem` and
     `ca_certificate_pem`. `broker` and `api_url` are the gateway and the zone API the platform
-    named. Times are ISO-8601 strings, as the platform and device-sdk-js write them.
+    named. `return_secret` belongs to the request to come back that the device made once this
+    credential had ended, and `ended` is the one this was given in place of, kept until the gateway
+    accepts this. Times are ISO-8601 strings, as the platform and device-sdk-js write them.
     """
 
     def __init__(  # noqa: PLR0913 -- one argument per wire field
@@ -131,6 +133,8 @@ class Credential:
         expires_at: "str | None" = None,
         broker: "Broker | None" = None,
         api_url: "str | None" = None,
+        return_secret: "str | None" = None,
+        ended: "Credential | None" = None,
     ) -> None:
         """Hold the credential's fields."""
         self.device_id = device_id
@@ -145,6 +149,8 @@ class Credential:
         self.expires_at = expires_at
         self.broker = broker
         self.api_url = api_url
+        self.return_secret = return_secret
+        self.ended = ended
 
     def to_dict(self) -> "dict[str, object]":
         """The credential in device-sdk-js's stored shape, unset fields left out."""
@@ -162,12 +168,15 @@ class Credential:
             ("caCertificatePem", self.ca_certificate_pem),
             ("expiresAt", self.expires_at),
             ("apiUrl", self.api_url),
+            ("returnSecret", self.return_secret),
         )
         for key, value in optional:
             if value is not None:
                 data[key] = value
         if self.broker is not None:
             data["broker"] = self.broker.to_dict()
+        if self.ended is not None:
+            data["endedCredential"] = self.ended.to_dict()
         return data
 
     @classmethod
@@ -184,6 +193,7 @@ class Credential:
             CredentialError: A field is missing, or a kind's secret material is.
         """
         kind = _string(data, "kind") or TOKEN
+        ended = data.get("endedCredential")
         credential = cls(
             device_id=_string(data, "deviceId") or "",
             team_id=_string(data, "teamId") or "",
@@ -199,6 +209,8 @@ class Credential:
             # Read leniently, as `broker` is: a malformed one leaves the device renewing where it
             # was configured to.
             api_url=parse_api_url(data.get("apiUrl")),
+            return_secret=_string(data, "returnSecret", required=False),
+            ended=cls.from_dict(ended) if isinstance(ended, dict) else None,  # pyright: ignore[reportUnknownArgumentType] -- JSON
         )
         credential.check()
         return credential

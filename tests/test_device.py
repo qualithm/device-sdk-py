@@ -103,12 +103,15 @@ class ConnectTest(unittest.TestCase):
         with self.assertRaises(CredentialError):
             connect(URL, FakeTransport(), MemoryStore())
 
-    def test_refuses_an_expired_credential(self):
+    def test_the_clock_alone_never_stops_an_expired_credential(self):
         stored = wire("renew")["token"]["current"]
-        with self.assertRaises(CredentialError):
-            connect(
-                URL, FakeTransport(), MemoryStore(stored), broker_host="gw", now=clock(FEB_1_2026)
-            )
+        transport = FakeTransport({RENEW: Response(401, {"message": "no"})})
+        store = MemoryStore(stored)
+        connect(URL, transport, store, broker_host="gw", now=clock(FEB_1_2026))
+        self.assertEqual(len(transport.sessions), 1)
+        transport.refuse = True
+        with self.assertRaises(GatewayRefusedError):
+            connect(URL, transport, store, broker_host="gw", now=clock(FEB_1_2026))
 
     def test_renews_a_due_credential_before_connecting(self):
         fixture = wire("renew")["token"]

@@ -10,6 +10,7 @@ from qualithm_device._errors import (
     EnrollError,
     LowMemoryError,
     RenewError,
+    ReturnError,
     ShortOfMemoryError,
 )
 from qualithm_device._time import format_iso
@@ -18,18 +19,21 @@ TYPE_CHECKING = False
 if TYPE_CHECKING:
     from qualithm_device.interfaces import Crypto, Transport
 
-    ErrorType = type[ClaimError] | type[EnrollError] | type[RenewError]
+    ErrorType = type[ClaimError] | type[EnrollError] | type[RenewError] | type[ReturnError]
 
 CLAIM_PATH = "/v1/provision/claim"
 CERT_PATH = "/v1/provision/credentials/cert"
 RENEW_PATH = "/v1/provision/credentials/renew"
-CHECK_PATH = "/v1/provision/credential"
+RETURN_PATH = "/v1/provision/return"
 #: The prefix of the bytes a device signs to renew a certificate.
 RENEW_PROOF_TAG = "qualithm-renew-v1"
+#: The prefix of the bytes a device signs to ask to come back with a certificate.
+RETURN_PROOF_TAG = "qualithm-return-v1"
+#: The wait before asking again when the answer names none.
+DEFAULT_ASK_AGAIN_S = 60
 _OK_MIN = 200
 _OK_MAX = 299
 _BAD_REQUEST = 400
-_UNAUTHORIZED = 401
 
 
 def _url(provisioning_url: str, path: str) -> str:
@@ -58,8 +62,8 @@ def _post(  # noqa: PLR0913, PLR0917 -- the request's parts, and how to report a
     try:
         status, raw = transport.request("POST", url, sent, payload)
     except OSError as err:
-        # A renewal's callers keep the credential they have and try again later.
-        if isinstance(err, ShortOfMemoryError) and error is not RenewError:
+        # These callers keep the credential they have and try again later.
+        if isinstance(err, ShortOfMemoryError) and error not in {RenewError, ReturnError}:
             raise LowMemoryError(str(err)) from err
         raise error(f"failed to reach the provisioning endpoint: {err}") from err
     try:
@@ -198,43 +202,18 @@ def enroll_certificate(  # noqa: PLR0913 -- the request, plus the injected trans
     )
 
 
-def renew_proof(signed_at: str, csr_pem: str) -> bytes:
+def renew_proof(signed_at: str, csr_pem: str, tag: str = RENEW_PROOF_TAG) -> bytes:
     """The bytes a certificate credential signs to renew: the tag, the time and the CSR.
 
     Args:
         signed_at: The ISO-8601 time sent with the request.
         csr_pem: The CSR, exactly as sent.
+        tag: What the signature is for.
 
     Returns:
         The message to sign.
     """
-    return f"{RENEW_PROOF_TAG}\n{signed_at}\n{csr_pem}".encode()
-
-
-def credential_refused(
-    transport: "Transport", provisioning_url: str, credential: Credential
-) -> bool:
-    """Whether the platform says a token credential will never work again.
-
-    The gateway's refusal doesn't say: a deleted device gets the same one as a device that
-    is parked or over its team's plan limit. This asks the platform, and changes nothing there.
-
-    Args:
-        transport: The board's HTTPS client.
-        provisioning_url: The API's base URL, as for `renew`.
-        credential: The refused credential.
-
-    Returns:
-        True only when the platform answered 401: the device was deleted, or the credential revoked.
-        Any other answer, or none, says nothing.
-    """
-    try:
-        status, _ = transport.request(
-            "GET", _url(provisioning_url, CHECK_PATH), {"authorization": _basic(credential)}, None
-        )
-    except (OSError, MemoryError):
-        return False
-    return status == _UNAUTHORIZED
+    return f"{tag}\n{signed_at}\n{csr_pem}".encode()
 
 
 def _chip_id() -> "str | None":
@@ -304,40 +283,122 @@ def renew(
     url = _url(provisioning_url, RENEW_PATH)
     if credential.kind == TOKEN:
         status, data = _post_renewal(transport, url, {"authorization": _basic(credential)}, None)
-        return Credential(
-            device_id=credential.device_id,
-            team_id=credential.team_id,
-            scope_id=credential.scope_id,
-            kind=TOKEN,
-            token=_field(data, "secret", RenewError, status),
-            issued_at=format_iso(now),
-            expires_at=_renewed_expiry(data),
-            # The gateway and API the device belongs on now, which may have moved since the last.
-            broker=parse_broker(data.get("broker")) or credential.broker,
-            api_url=parse_api_url(data.get("apiUrl")) or credential.api_url,
-        )
+        return _replacement(credential, data, status, now, RenewError)
     if credential.kind != CERT or not credential.private_key_pem or not credential.certificate_pem:
         raise CredentialError(f"a {credential.kind} credential has no renewal")
+    private_key_pem, body = _signed_request(crypto, credential, now, RENEW_PROOF_TAG)
+    status, data = _post_renewal(transport, url, {}, body)
+    return _replacement(credential, data, status, now, RenewError, private_key_pem)
+
+
+class Waiting:
+    """The platform's answer while nobody has let the device back in.
+
+    Attributes:
+        secret: A new request's secret, given only once, or None for a request already made.
+        ask_again_s: How long to wait before asking again.
+    """
+
+    def __init__(self, secret: "str | None", ask_again_s: int) -> None:
+        """Hold the answer."""
+        self.secret = secret
+        self.ask_again_s = ask_again_s
+
+
+def ask_to_return(
+    transport: "Transport",
+    crypto: "Crypto | None",
+    provisioning_url: str,
+    credential: Credential,
+    now: float,
+) -> "Credential | Waiting":
+    """Ask to come back with a credential that has ended. Asking gives no access.
+
+    On a board, the chip's ID goes with it, to help the owner identify the device.
+
+    Args:
+        transport: The board's HTTPS client.
+        crypto: Makes the new key and signs the proof; needed for a certificate only.
+        provisioning_url: The API's base URL, as for `renew`.
+        credential: The ended credential, with the secret of the request it made, if any.
+        now: The current Unix time.
+
+    Returns:
+        The credential a person let the device back in with, or how long to wait.
+
+    Raises:
+        ReturnError: The endpoint was unreachable or refused. 401 means the credential can never
+            come back, and 409 that it still works.
+    """
+    headers: dict[str, str] = {}
+    body: dict[str, object] = {}
+    private_key_pem = None
+    if credential.kind == TOKEN:
+        headers["authorization"] = _basic(credential)
+    elif crypto is None:
+        raise ReturnError("a certificate credential needs crypto to ask to come back")
+    else:
+        private_key_pem, body = _signed_request(crypto, credential, now, RETURN_PROOF_TAG)
+    if credential.return_secret is not None:
+        body["secret"] = credential.return_secret
+    chip_id = _chip_id()
+    if chip_id is not None:
+        body["chipId"] = chip_id
+    url = _url(provisioning_url, RETURN_PATH)
+    status, data = _post(transport, url, headers, body, ReturnError, "asking to come back")
+    issued = data.get("issued")
+    if data.get("status") == "approved" and isinstance(issued, dict):
+        return _replacement(credential, issued, status, now, ReturnError, private_key_pem)  # pyright: ignore[reportUnknownArgumentType] -- JSON
+    secret = data.get("secret")
+    seconds = data.get("askAgainSeconds")
+    return Waiting(
+        secret if isinstance(secret, str) and secret else None,
+        seconds if isinstance(seconds, int) and seconds > 0 else DEFAULT_ASK_AGAIN_S,
+    )
+
+
+def _signed_request(
+    crypto: "Crypto", credential: Credential, now: float, tag: str
+) -> "tuple[str, dict[str, object]]":
+    """A new key, and the request for its certificate signed by the current one."""
     private_key_pem, csr_pem = crypto.generate_csr(credential.device_id)
     signed_at = format_iso(now)
-    signature = crypto.sign(credential.private_key_pem, renew_proof(signed_at, csr_pem))
-    body: dict[str, object] = {
+    signature = crypto.sign(credential.private_key_pem or "", renew_proof(signed_at, csr_pem, tag))
+    return private_key_pem, {
         "certificatePem": credential.certificate_pem,
         "csrPem": csr_pem,
         "signedAt": signed_at,
         "signature": binascii.b2a_base64(signature).decode().strip(),
     }
-    status, data = _post_renewal(transport, url, {}, body)
+
+
+def _replacement(  # noqa: PLR0913, PLR0917 -- the answer's parts, and how to report a failure
+    credential: Credential,
+    data: "dict[str, object]",
+    status: int,
+    now: float,
+    error: "ErrorType",
+    private_key_pem: "str | None" = None,
+) -> Credential:
+    """The credential an answer gives in place of `credential`, of the same kind."""
+    token = certificate_pem = ca_certificate_pem = None
+    if credential.kind == TOKEN:
+        token = _field(data, "secret", error, status)
+    else:
+        certificate_pem = _field(data, "certificatePem", error, status)
+        ca_certificate_pem = _field(data, "caCertificatePem", error, status)
     return Credential(
         device_id=credential.device_id,
         team_id=credential.team_id,
         scope_id=credential.scope_id,
-        kind=CERT,
+        kind=credential.kind,
+        token=token,
         private_key_pem=private_key_pem,
-        certificate_pem=_field(data, "certificatePem", RenewError, status),
-        ca_certificate_pem=_field(data, "caCertificatePem", RenewError, status),
-        issued_at=signed_at,
+        certificate_pem=certificate_pem,
+        ca_certificate_pem=ca_certificate_pem,
+        issued_at=format_iso(now),
         expires_at=_renewed_expiry(data),
+        # The gateway and API the device belongs on now, which may have moved since the last.
         broker=parse_broker(data.get("broker")) or credential.broker,
         api_url=parse_api_url(data.get("apiUrl")) or credential.api_url,
     )

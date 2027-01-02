@@ -21,9 +21,9 @@ import os
 import sys
 import time
 
-from qualithm_device._device import DEFAULT_BUFFER_BYTES, DEFAULT_KEEPALIVE_S
+from qualithm_device._device import DEFAULT_BUFFER_BYTES, DEFAULT_KEEPALIVE_S, refused_check
 from qualithm_device._device import connect as _connect
-from qualithm_device._errors import QualithmDeviceError
+from qualithm_device._errors import GatewayRefusedError, QualithmDeviceError
 from qualithm_device._micropython import FlashStore as _FlashStore
 from qualithm_device._micropython import Transport
 
@@ -144,32 +144,45 @@ def connect(  # noqa: PLR0913 -- the core connect()'s options, by keyword
             the oldest is dropped. 0 turns buffering off: each call then waits until the gateway
             accepts the device again.
 
+    When the stored credential has ended, this waits until a person on the device's team lets it
+    back in, which can take days.
+
     Returns:
         The connected device.
 
     Raises:
         CapabilityError: A declaration is invalid, or reuses a system sensor's key.
         CredentialError: Nothing is stored and there's no claim code, or the stored credential
-            is malformed or expired (claim the device again).
+            is malformed or revoked, or the device was deleted (claim the device again).
         ClaimError: The claim failed.
         GatewayError: No broker is known, the gateway refused the session, or the manifest
             publish failed.
     """
     _start_uptime()
-    return _connect(
-        provisioning_url,
-        Transport() if transport is None else transport,
-        FlashStore(DEFAULT_STORE_PATH) if store is None else store,
-        capabilities=list(SYSTEM_SENSORS) + list(capabilities),
-        claim_code=claim_code,
-        name=name,
-        broker_host=broker_host,
-        broker_port=broker_port,
-        keepalive_s=keepalive_s,
-        buffer_bytes=buffer_bytes,
-        now=time.time,
-        virtual=True,
-    )
+    transport = Transport() if transport is None else transport
+    store = FlashStore(DEFAULT_STORE_PATH) if store is None else store
+    refused = refused_check(transport, store, provisioning_url, time.time, patience=1)
+    while True:
+        try:
+            return _connect(
+                provisioning_url,
+                transport,
+                store,
+                capabilities=list(SYSTEM_SENSORS) + list(capabilities),
+                claim_code=claim_code,
+                name=name,
+                broker_host=broker_host,
+                broker_port=broker_port,
+                keepalive_s=keepalive_s,
+                buffer_bytes=buffer_bytes,
+                now=time.time,
+                virtual=True,
+            )
+        except GatewayRefusedError:
+            wait_s = refused()
+            if wait_s is None:
+                raise
+            time.sleep(wait_s)
 
 
 def _shell(command: str, path: str) -> None:

@@ -313,7 +313,7 @@ def connect(  # noqa: PLR0913 -- the core connect()'s options, by keyword
     Raises:
         CapabilityError: A declaration is invalid, or reuses a system sensor's key.
         CredentialError: Nothing is stored and there's no claim code, or the stored credential
-            is malformed, expired or revoked (claim the device again).
+            is malformed or revoked, or the device was deleted (claim the device again).
         ClaimError: The claim failed.
         GatewayError: No broker is known, the gateway refused the session, or the manifest
             publish failed.

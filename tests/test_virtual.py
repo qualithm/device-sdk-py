@@ -9,7 +9,7 @@ import fake_time
 from device_fakes import wire
 from pico_case import NetCase, http
 
-from qualithm_device import CredentialError, virtual
+from qualithm_device import CredentialError, GatewayRefusedError, virtual
 
 URL = "https://api.example.com"
 # MicroPython has no tempfile.
@@ -109,6 +109,37 @@ class SystemInfoTest(VirtualCase):
         declared = sorted(str(sensor["key"]) for sensor in virtual.SYSTEM_SENSORS)
 
         self.assertEqual(declared, sorted(virtual.system_info()))
+
+
+class ComingBackTest(VirtualCase):
+    def setUp(self):
+        super().setUp()
+        fake_socket.response = http(200, json.dumps(wire("claim")["cases"][1]["body"]).encode())
+        virtual.connect(URL, store=self.store(), claim_code="qm_clm_x.y").close()
+        fake_gateway.refuse = 0x87
+
+    def test_waits_until_a_person_lets_it_back_in(self):
+        waiting = {"status": "waiting", "secret": "qm_ret_1", "askAgainSeconds": 90}
+        approved = {"status": "approved", "issued": {"secret": "qm_dsk_new"}}
+        fake_socket.response = http(200, json.dumps({"data": waiting}).encode())
+
+        def answered():
+            fake_socket.response = http(200, json.dumps({"data": approved}).encode())
+            if len(fake_time.slept) > 1:
+                fake_gateway.refuse = None
+
+        fake_time.on_sleep = answered
+        device = virtual.connect(URL, store=self.store())
+
+        self.assertEqual(fake_time.slept, [90, 0])
+        self.assertEqual(device.credential.token, "qm_dsk_new")
+        self.assertEqual(fake_gateway.connections[-1].pswd, "qm_dsk_new")
+
+    def test_raises_when_there_is_nothing_to_wait_for(self):
+        fake_socket.response = http(409, b'{"message": "credential still works"}')
+        with self.assertRaises(GatewayRefusedError):
+            virtual.connect(URL, store=self.store())
+        self.assertEqual(fake_time.slept, [])
 
 
 class ConnectTest(VirtualCase):
