@@ -1436,6 +1436,18 @@ class LossyStore(MemoryStore):
             super().save(credential)
 
 
+class FullStore(MemoryStore):
+    """A store whose first two saves fail."""
+
+    refused = 0
+
+    def save(self, credential):
+        if self.refused < 2:
+            self.refused += 1
+            raise OSError("no space left")
+        super().save(credential)
+
+
 class ComingBackTest(unittest.TestCase):
     """What a device does once its credential has expired or been replaced."""
 
@@ -1513,6 +1525,15 @@ class ComingBackTest(unittest.TestCase):
         with self.assertRaises(DoneWatchingError):
             self.start()
         self.assertEqual(self.stored()["returnSecret"], "qm_ret_1")
+
+    def test_stores_its_secret_later_when_the_store_was_full(self):
+        self.gateway.checks = {URL: [ASKED, WAITING, WAITING, approved("qm_dsk_new")]}
+        store = self.store = FullStore(self.store.load())
+        self.start()
+        self.assertEqual(store.refused, 2)
+        secret = {"secret": "qm_ret_1"}
+        self.assertEqual(self.bodies(), [{}, secret, secret, secret])
+        self.assertEqual(self.stored()["token"], "qm_dsk_new")
 
     def test_a_wrong_clock_alone_starts_nothing(self):
         self.gateway.expiry["qm_dsk_0"] = T0 + 90 * DAY_S

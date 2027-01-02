@@ -9,7 +9,7 @@ import fake_time
 from device_fakes import wire
 from pico_case import NetCase, http
 
-from qualithm_device import CredentialError, GatewayRefusedError, virtual
+from qualithm_device import CredentialError, GatewayError, GatewayRefusedError, virtual
 
 URL = "https://api.example.com"
 # MicroPython has no tempfile.
@@ -134,6 +134,52 @@ class ComingBackTest(VirtualCase):
         self.assertEqual(fake_time.slept, [90, 0])
         self.assertEqual(device.credential.token, "qm_dsk_new")
         self.assertEqual(fake_gateway.connections[-1].pswd, "qm_dsk_new")
+
+    def test_goes_on_waiting_through_failures(self):
+        waiting = {"status": "waiting", "secret": "qm_ret_1", "askAgainSeconds": 90}
+        approved = {"status": "approved", "issued": {"secret": "qm_dsk_new"}}
+        fake_socket.response = http(200, json.dumps({"data": waiting}).encode())
+
+        def step():
+            # After the first wait: the platform is away, it approves, the gateway refuses the new
+            # credential once more, and then accepts it.
+            count = len(fake_time.slept)
+            if count == 1:
+                fake_socket.response = http(503, b'{"message": "away"}')
+            elif count == 2:
+                fake_socket.response = http(200, json.dumps({"data": approved}).encode())
+            elif count == 4:
+                fake_gateway.refuse = None
+
+        fake_time.on_sleep = step
+        device = virtual.connect(URL, store=self.store())
+
+        self.assertEqual(fake_time.slept, [90, 900, 0, 60])
+        self.assertEqual(device.credential.token, "qm_dsk_new")
+
+    def test_goes_on_waiting_while_the_gateway_is_away(self):
+        stored = self.store().load() or {}
+        stored["returnSecret"] = "qm_ret_1"
+        self.store().save(stored)
+        attempts = []
+
+        def away(*_args, **_kwargs):
+            attempts.append(1)
+            if len(attempts) < 3:
+                raise GatewayError("failed to connect")
+            return "device"
+
+        saved = virtual._connect
+        virtual._connect = away
+        try:
+            self.assertEqual(virtual.connect(URL, store=self.store()), "device")
+            self.store().clear()
+            attempts.clear()
+            with self.assertRaises(GatewayError):
+                virtual.connect(URL, store=self.store())
+        finally:
+            virtual._connect = saved
+        self.assertEqual(fake_time.slept, [60, 60])
 
     def test_raises_when_there_is_nothing_to_wait_for(self):
         fake_socket.response = http(409, b'{"message": "credential still works"}')

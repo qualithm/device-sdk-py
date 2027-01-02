@@ -72,6 +72,7 @@ REFUSED_CHECK_EVERY_S = 900
 #: at the provisioning URL, which forwards to the device's zone.
 SERVER_ERROR = 500
 _UNAUTHORIZED = 401
+_CONFLICT = 409
 DEFAULT_BUFFER_BYTES = 8192
 """How much memory the readings kept while offline may take: about 40 minutes of a Pico's
 `system_info()` at one a minute, small enough to leave room for the next TLS handshake."""
@@ -379,7 +380,9 @@ class Device:
             except GatewayUnavailableError:
                 pass
             except OSError as err:
-                if not _expired(self.credential, self._now()):
+                if isinstance(err, ShortOfMemoryError) or not _expired(
+                    self.credential, self._now()
+                ):
                     break
                 # The clock may be wrong, so it stops nothing: the platform says.
                 self.refusal = _refused_error(broker, err)
@@ -1040,7 +1043,7 @@ def _gateway_error(broker: Broker, err: OSError) -> "GatewayError | LowMemoryErr
 
 def _came_back(store: "Store", credential: Credential) -> None:
     """Drop what an accepted credential kept in case the device couldn't come back with it."""
-    if credential.return_secret is None and credential.ended is None:
+    if not _is_returning(credential):
         return
     credential.return_secret = None
     credential.ended = None
@@ -1157,6 +1160,8 @@ class RefusedCheck:
         self._patience = patience
         self._refusals = 0
         self._asked_at: float | None = None
+        #: A credential with its request's secret that the store hasn't taken yet.
+        self.unsaved: Credential | None = None
 
     def refused(  # noqa: PLR0913, PLR0917 -- what connect() holds, handed over whole
         self,
@@ -1187,20 +1192,30 @@ class RefusedCheck:
             CredentialError: The device was deleted or its credential revoked.
         """
         self._refusals += 1
-        asked_before = credential.return_secret is not None or credential.ended is not None
-        if self._refusals < self._patience and not asked_before:
+        if self._refusals < self._patience and not _is_returning(credential):
             return None
         # A clock set back asks early rather than not at all.
         if self._asked_at is not None and 0 <= now - self._asked_at < self.wait_s:
             return None
         self._asked_at = now
         self.wait_s = REFUSED_CHECK_EVERY_S
-        self.waiting = False
+        self._keep(store)
         try:
             return self._ask(credential, transport, crypto, store, provisioning_url, now)
-        except (ReturnError, OSError, MemoryError):
+        except (ReturnError, OSError, MemoryError) as err:
             # Not reached, not kept by the store, or the credential still works: ask again later.
+            if isinstance(err, ReturnError) and err.status == _CONFLICT:
+                self.waiting = False
             return None
+
+    def _keep(self, store: "Store") -> None:
+        """Store a request's secret, or hold on to it until the store takes it."""
+        if self.unsaved is not None:
+            try:
+                store.save(self.unsaved.to_dict())
+            except OSError:
+                return
+            self.unsaved = None
 
     def _ask(  # noqa: PLR0913, PLR0917 -- as refused()
         self,
@@ -1223,7 +1238,8 @@ class RefusedCheck:
                     " `qualithm deploy` to claim the board again"
                 ) from err
             # The approval was taken back before its credential was used: ask with the old one.
-            store.save(credential.ended.to_dict())
+            self.unsaved = credential.ended
+            self._keep(store)
             self._asked_at = None
             return credential.ended
         if isinstance(answer, Waiting):
@@ -1231,13 +1247,16 @@ class RefusedCheck:
             self.wait_s = answer.ask_again_s
             if answer.secret is not None:
                 credential.return_secret = answer.secret
-                store.save(credential.to_dict())
+                self.unsaved = credential
+                self._keep(store)
             return None
+        self.waiting = False
         credential.ended = None
         answer.ended = credential
         kept = _keep_renewed(store, answer, credential)
         if isinstance(kept, RenewError):
             return None
+        self.unsaved = None
         # Soon again if the new one is refused, as when the approval was taken back.
         self.wait_s = DEFAULT_ASK_AGAIN_S
         return kept
@@ -1264,8 +1283,8 @@ def refused_check(  # noqa: PLR0913 -- what connect() takes, handed over whole
 
     Returns:
         A function to call at each refusal, which raises as `RefusedCheck.refused` does. It returns
-        0 when another credential is stored to connect with, the seconds to wait for a person's
-        answer, or None when there is nothing to wait for.
+        0 when another credential is stored to connect with, the seconds to wait for a device on
+        its way back, or None when there is nothing to wait for.
     """
     check = RefusedCheck(patience)
 
@@ -1273,13 +1292,31 @@ def refused_check(  # noqa: PLR0913 -- what connect() takes, handed over whole
         stored = store.load()
         if stored is None:
             return None
-        credential = Credential.from_dict(stored)
+        credential = Credential.from_dict(stored) if check.unsaved is None else check.unsaved
         back = check.refused(credential, transport, crypto, store, provisioning_url, now())
         if back is not None:
             return 0
-        return check.wait_s if check.waiting else None
+        return check.wait_s if check.waiting or _is_returning(credential) else None
 
     return refused
+
+
+def _is_returning(credential: Credential) -> bool:
+    """Whether its device asked to come back and the gateway hasn't accepted it since."""
+    return credential.return_secret is not None or credential.ended is not None
+
+
+def is_returning(store: "Store") -> bool:
+    """Whether the stored credential's device is on its way back.
+
+    Args:
+        store: Where the credential is stored.
+
+    Returns:
+        True from its first ask until the gateway accepts it.
+    """
+    stored = store.load()
+    return stored is not None and _is_returning(Credential.from_dict(stored))
 
 
 def _ask_at(
@@ -1512,7 +1549,7 @@ def connect(  # noqa: PLR0913, PLR0915 -- the hero API takes every option by key
         session = _open_replaced(transport, broker, replaced, store, keepalive_s, err)
         credential = replaced
     except OSError as err:
-        if _expired(credential, clock()):
+        if not isinstance(err, ShortOfMemoryError) and _expired(credential, clock()):
             # Not for the clock to settle, which may be wrong: a refusal has the platform asked.
             raise _refused_error(broker, err) from err
         raise _gateway_error(broker, err) from err

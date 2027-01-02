@@ -21,11 +21,17 @@ import os
 import sys
 import time
 
-from qualithm_device._device import DEFAULT_BUFFER_BYTES, DEFAULT_KEEPALIVE_S, refused_check
+from qualithm_device._device import (
+    DEFAULT_BUFFER_BYTES,
+    DEFAULT_KEEPALIVE_S,
+    is_returning,
+    refused_check,
+)
 from qualithm_device._device import connect as _connect
-from qualithm_device._errors import GatewayRefusedError, QualithmDeviceError
+from qualithm_device._errors import GatewayError, GatewayRefusedError, QualithmDeviceError
 from qualithm_device._micropython import FlashStore as _FlashStore
 from qualithm_device._micropython import Transport
+from qualithm_device._provision import DEFAULT_ASK_AGAIN_S
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
@@ -183,6 +189,11 @@ def connect(  # noqa: PLR0913 -- the core connect()'s options, by keyword
             if wait_s is None:
                 raise
             time.sleep(wait_s)
+        except GatewayError:
+            # An outage during the wait, which can take days, doesn't end it.
+            if not is_returning(store):
+                raise
+            time.sleep(DEFAULT_ASK_AGAIN_S)
 
 
 def _shell(command: str, path: str) -> None:

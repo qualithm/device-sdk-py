@@ -9,6 +9,7 @@ from qualithm_device import (
     CredentialError,
     GatewayError,
     GatewayRefusedError,
+    LowMemoryError,
     PayloadTooLargeError,
     TooManyMetricsError,
     TopicError,
@@ -19,6 +20,7 @@ from qualithm_device import (
 )
 from qualithm_device import connect as connect_with
 from qualithm_device._device import RENEW_SPREAD_S, _overdue
+from qualithm_device._errors import ShortOfMemoryError
 from qualithm_device._time import parse_iso
 
 URL = "https://api.example.com"
@@ -111,6 +113,17 @@ class ConnectTest(unittest.TestCase):
         self.assertEqual(len(transport.sessions), 1)
         transport.refuse = True
         with self.assertRaises(GatewayRefusedError):
+            connect(URL, transport, store, broker_host="gw", now=clock(FEB_1_2026))
+
+    def test_too_little_memory_is_no_refusal_of_an_expired_credential(self):
+        transport = FakeTransport({RENEW: Response(401, {"message": "no"})})
+
+        def too_little(*_args, **_kwargs):
+            raise ShortOfMemoryError("no memory")
+
+        transport.open = too_little
+        store = MemoryStore(wire("renew")["token"]["current"])
+        with self.assertRaises(LowMemoryError):
             connect(URL, transport, store, broker_host="gw", now=clock(FEB_1_2026))
 
     def test_renews_a_due_credential_before_connecting(self):
