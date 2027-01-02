@@ -249,7 +249,6 @@ def connect(  # noqa: PLR0913 -- the core connect()'s options, by keyword
         light.show("slow-pulse")
     transport = Transport() if transport is None else transport
     try:
-        claiming = claim_code is not None and store.load() is None
         device = connect_until_accepted(
             lambda: _connect(
                 provisioning_url,
@@ -273,7 +272,7 @@ def connect(  # noqa: PLR0913 -- the core connect()'s options, by keyword
             light.show("steady-red")
         raise
     if light is not None:
-        light.show("q-once" if claiming else "steady")
+        light.show("steady")
     return device
 
 
