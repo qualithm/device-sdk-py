@@ -109,13 +109,12 @@ sensor, so they appear on a dashboard.
 
 The board's LED shows where it is:
 
-| LED                                  | State                                       |
-| ------------------------------------ | ------------------------------------------- |
-| Slow pulse, one second on, one off   | Joining Wi-Fi and reaching the gateway      |
-| Q in Morse (long, long, short, long) | Just claimed                                |
-| Steady                               | Connected                                   |
-| Fast flash, twice a second           | Needs attention: read the error on the REPL |
-| Off                                  | Not running, or unpowered                   |
+| LED                                | State                                       |
+| ---------------------------------- | ------------------------------------------- |
+| Slow pulse, one second on, one off | Joining Wi-Fi and reaching the gateway      |
+| Steady                             | Connected                                   |
+| Fast flash, twice a second         | Needs attention: read the error on the REPL |
+| Off                                | Not running, or unpowered                   |
 
 A board the gateway refuses flashes for attention, waits at least a minute, then pulses
 and tries again until the gateway accepts it: check Usage in the app for the team's
